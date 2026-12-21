@@ -30,7 +30,7 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 - SDDM is explicitly retained; the Tessel greetd greeter can be installed as a dependency but neither greetd nor tessel-login is enabled.
 - Bazzite's existing SteamOS Manager vendor `platform.toml` default and autologin helper use `tessel.desktop` only in the matching Kinoite (KDE) or Silverblue (GNOME) branch. A user systemd oneshot sets the desktop target through `steamosctl set-default-desktop-session tessel.desktop` when the existing SteamOS Manager user service starts.
 - The SteamOS Manager capability is checked even when it is provided by the current `steamos-manager-powerstation` RPM. No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and final image validation.
-- Final image preserves the bootc label and reusable upstream layers on current Bazzite OCI bases. Legacy inherited OSTree commit/final-diffid metadata triggers a Chunkah conversion using the tool digest adopted by Bazzite. Bazzite’s exact upstream digest is verified against the vendored [public signing key](https://github.com/ublue-os/bazzite/blob/main/cosign.pub) before building; the child digest is separately signed and verified with GitHub OIDC.
+- Final image preserves the bootc label and reusable upstream layers on current Bazzite OCI bases. Legacy inherited OSTree commit/final-diffid metadata triggers a Chunkah conversion using the tool digest adopted by Bazzite. Bazzite’s exact upstream digest is verified using its legacy signature format against the vendored [public signing key](https://github.com/ublue-os/bazzite/blob/main/cosign.pub) before building; the child digest is separately signed and verified with GitHub OIDC.
 
 ## Rebase safely
 
@@ -82,10 +82,10 @@ systemctl --user status bazzite-tessel-default-session.service
 ```
 
 3. Select **Switch to Desktop** in Steam. Tessel should launch. Test audio, Wi-Fi, multi-monitor, VRR, Flatpak file chooser/screen share, suspend, keyboard, and a Return to Gaming Mode launch.
-4. Bazzite's existing Return to Gaming Mode helper remains installed, and a menu entry calls the same helper from Tessel. If it is not visible, test the native command from Ptyxis:
+4. Bazzite's existing Return to Gaming Mode helper remains installed, and a Tessel-only menu entry invokes it from a transient user unit. SteamOS Manager stops the graphical-session target, while Tessel’s compositor is launched directly by SDDM. The Tessel menu helper therefore also requests the compositor’s native exit after the Game Mode switch succeeds, if it is still running. This bridge is not yet hardware-tested. If the entry is not visible, the command to test from a Tessel terminal is:
 
 ```sh
-steamosctl switch-to-game-mode
+/usr/libexec/bazzite-tessel-return-to-gamemode
 ```
 
 5. Repeat a few round trips; verify booting back to Game Mode after reboot.

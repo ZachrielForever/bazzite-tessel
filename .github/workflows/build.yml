@@ -79,7 +79,9 @@ jobs:
           base_digest=$(skopeo inspect --format '{{.Digest}}' "docker://$base")
           [[ "$base_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           base_pinned="$base_repo@$base_digest"
-          cosign verify --key keys/bazzite-cosign.pub "$base_pinned"
+          # Bazzite signs with --new-bundle-format=false; newer OCI
+          # attestations are separate and use a certificate, not this key.
+          cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$base_pinned"
           skopeo inspect "docker://$base_pinned" | jq -e '.Labels["containers.bootc"] == "1"'
           mkdir -p base-metadata
           printf '%s\n' "$base_pinned" > base-metadata/base-image.txt

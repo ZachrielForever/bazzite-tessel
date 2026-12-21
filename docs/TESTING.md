@@ -42,7 +42,7 @@ Record the exact successful build digest, Bazzite base digest, Tessel source com
 - [ ] App startup, file manager, terminal, network, notifications, keyring and Polkit prompts work.
 - [ ] Flatpak file chooser and PipeWire screen sharing work using the appropriate Tessel/GTK portals.
 - [ ] Suspend/resume works on the target hardware.
-- [ ] Return to Gaming Mode entry returns to Steam.
+- [ ] Tessel’s **Return to Gaming Mode** menu entry returns to Steam (it uses the native Bazzite helper plus Tessel’s own compositor exit).
 - [ ] Repeat the Steam–Tessel round trip and reboot.
 - [ ] Plasma/GNOME fallback can still start through SDDM.
 
@@ -58,6 +58,15 @@ journalctl --user -b -u bazzite-tessel-default-session.service -u steamos-manage
 journalctl -b -u sddm
 journalctl -b -t tessel-session
 ```
+
+If the Return to Gaming Mode entry fails, inspect the bridge and SDDM before manually logging out:
+
+```sh
+journalctl --user -b -u bazzite-tessel-return-to-gamemode.service
+journalctl -b -u sddm
+```
+
+SteamOS Manager sets a temporary SDDM session and stops `graphical-session.target`; the Tessel compositor runs directly under SDDM and may still need its own exit. The menu's transient bridge preserves the native switch command, requesting `tessel-wc --exit` only if the switch succeeded and the initiating user's exact compositor is still running. The general Bazzite helper is untouched. This is a source-derived integration, not evidence that the actual transition has been tested.
 
 Logs can contain usernames, paths, connected devices and other system information. Inspect before sharing.
 

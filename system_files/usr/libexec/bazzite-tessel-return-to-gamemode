@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# The SteamOS manager requests the temporary SDDM session and stops
+# graphical-session.target. Tessel's compositor is launched directly by SDDM,
+# so also request its native exit if it is still running.
+set -euo pipefail
+
+# Restrict the extra exit to the exact Tessel process of this user.
+is_tessel() {
+    local pid="${TESSEL_WC_PID:-}"
+    [[ "$pid" =~ ^[1-9][0-9]+$ ]] &&
+        [[ -r "/proc/$pid/comm" && -O "/proc/$pid" ]] &&
+        [[ "$(cat "/proc/$pid/comm")" == tessel-wc ]]
+}
+
+if [[ "${1:-}" != --switch ]]; then
+    is_tessel || { echo "No active Tessel compositor in this session" >&2; exit 1; }
+    # Run outside the graphical-session target so the command survives the
+    # SteamOS Manager stop transaction. This unit is transient and collected.
+    exec systemd-run --user --collect --no-block \
+        --unit=bazzite-tessel-return-to-gamemode \
+        --setenv="TESSEL_WC_PID=$TESSEL_WC_PID" \
+        /usr/libexec/bazzite-tessel-return-to-gamemode --switch
+fi
+
+is_tessel || exit 1
+# Never end the Tessel session if the native Game Mode switch fails.
+/usr/bin/return-to-gamemode
+if is_tessel; then
+    /usr/bin/tessel-wc --exit
+fi

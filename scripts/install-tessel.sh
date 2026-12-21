@@ -119,6 +119,8 @@ grep -q '^Exec=/usr/lib/tessel/tessel-session-launch$' /usr/share/wayland-sessio
 test -x /usr/lib/tessel/tessel-session-launch
 test -x /usr/bin/steamosctl
 test -x /usr/bin/return-to-gamemode
+test -x /usr/libexec/bazzite-tessel-return-to-gamemode
+bash -n /usr/libexec/bazzite-tessel-return-to-gamemode
 grep -Fq set-default-desktop-session <<<"$(/usr/bin/steamosctl --help)"
 test -f /usr/lib/systemd/user/steamos-manager.service || {
     echo "SteamOS Manager user service not found; inspect its unit name." >&2; exit 1;
