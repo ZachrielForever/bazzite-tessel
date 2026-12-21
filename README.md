@@ -14,6 +14,15 @@ The initial test keeps Plasma or GNOME available as a fallback, including its ex
 
 For the verified checkpoints and current bring-up status, see [BUILD-NOTES.md](docs/BUILD-NOTES.md). For physical-hardware validation and backups, see [TESTING.md](docs/TESTING.md).
 
+## First successful build (experimental)
+
+[Build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403) built, signed and verified both variants. **Runtime compatibility remains untested.** The exact images for the initial test are:
+
+- KDE: `ghcr.io/andy10115/bazzite-tessel-kde@sha256:634ca17533bb853de2c4e5dc9ccc73a8af250e2369ad2fb02c822d5eab23f842`
+- GNOME: `ghcr.io/andy10115/bazzite-tessel-gnome@sha256:8073cf6de80dfcace16443ad25591d51a6577bfba99a4739d690c00f4480a0af`
+
+Make the matching [KDE package](https://github.com/users/andy10115/packages/container/package/bazzite-tessel-kde) or [GNOME package](https://github.com/users/andy10115/packages/container/package/bazzite-tessel-gnome) public if it is private. Follow [Rebase safely](#rebase-safely) and verify the digest before attempting an experimental rebase. Do not skip the backups or use the moving tag for the first physical test.
+
 ## First build: GitHub
 
 1. Open the [Actions tab](https://github.com/andy10115/bazzite-tessel/actions). The initial push and subsequent integration-code changes on `main` automatically build both variants. No scheduled rebuilds are enabled.

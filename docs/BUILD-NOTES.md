@@ -1,12 +1,12 @@
 # Build bring-up notes
 
-Last completed integration run: [GitHub Actions build #7](https://github.com/andy10115/bazzite-tessel/actions/runs/50777528256). Both derivatives built successfully, including bootc lint and final package/session checks. The publication step failed at the second (rootless) Podman login. See the [live Actions page](https://github.com/andy10115/bazzite-tessel/actions) for the next run.
+First fully successful integration run: [GitHub Actions build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403), integration commit `e9da05ad4f0c0fc7a647e2fbcc8891f071172b50`. Both images passed build, bootc/package/session checks, registry upload, Cosign signing and verification, and digest-preserving promotion to `:experimental`. Physical hardware testing has not started.
 
 ## Verified so far
 
 - The source build uses the upstream Fedora package specifications (45 component directories at the time of initial inspection), with the original source commits and lockfiles.
 - Run #5 resolved the full Fedora 45 build dependency transaction and successfully produced **40 binary RPMs** (including the session, shell, settings, dock and wallpapers). The private compositor `tessel-wc` was the first failed build; the remaining specifications and image assembly were not reached.
-- Both run #6 and #7 base-image preflight jobs completed successfully. Their resolved official Bazzite images and verified digests are:
+- Run #6, #7 and #8 base-image preflight jobs completed successfully. Their resolved official Bazzite images and verified digests are:
 
   - KDE: `ghcr.io/ublue-os/bazzite-deck@sha256:b746ee32f3af052e095e1af2c8146e254fdacbd4dae38d26987e014ee4a03993`
   - GNOME: `ghcr.io/ublue-os/bazzite-deck-gnome@sha256:c3717ec4fa01ed26befbe25a993548342c38bd7dd1013a8e752527a7bbbd0f3d`
@@ -38,10 +38,18 @@ An optional manual `rpm_reuse_run_id` input (or explicit `RPM-Reuse-Run: <run ID
 
 Both run #7 image jobs successfully assembled the derivative, removed the inherited OSTree metadata via Chunkah, validated final OCI labels, passed bootc lint (13 checks passed, 1 skipped, 1 warning), queried the installed Tessel/SDDM/Steam packages, and checked their matching fallback session. The nonfatal lint warning concerns build-generated `/var` content, including DNF/ldconfig caches and the disabled greetd greeter's home configuration; live `/var` remains persistent on a rebase. These files are not required by the enabled Tessel/SDDM stack. No failure was ignored or lint disabled.
 
-Both jobs' first rootful registry login succeeded, but the second, non-root Podman login failed opening the runner's rootless image storage (`/run/user/1001/containers/overlay: permission denied`). Nothing had been pushed yet. The workflow now uses Skopeo for a storage-independent login **before** the container build, writes a private temporary auth file, passes it explicitly to rootful Podman and Skopeo, and sets `DOCKER_CONFIG` for Cosign. The authenticated push and the sign/verify/tag promotion are separate steps; credentials are removed at job completion. Local mocked tests cover the shared auth file, rootful push, and mandatory successful verification before promotion. Actual registry upload and signature verification still require a successful Actions run. This retry uses the same proven RPMs from run #6.
+Both jobs' first rootful registry login succeeded, but the second, non-root Podman login failed opening the runner's rootless image storage (`/run/user/1001/containers/overlay: permission denied`). Nothing had been pushed yet. The workflow now uses Skopeo for a storage-independent login **before** the container build, writes a private temporary auth file, passes it explicitly to rootful Podman and Skopeo, and sets `DOCKER_CONFIG` for Cosign. The authenticated push and the sign/verify/tag promotion are separate steps; credentials are removed at job completion. Local mocked tests cover the shared auth file, rootful push, and mandatory successful verification before promotion. Run #8 confirmed the fixed login, authenticated upload, signature verification and tag promotion for both images using the same proven RPMs from run #6.
+
+## First signed experimental images (run #8)
+
+These are the **derived** image digests that passed the full workflow, not the upstream base digests.
+
+- KDE: `ghcr.io/andy10115/bazzite-tessel-kde@sha256:634ca17533bb853de2c4e5dc9ccc73a8af250e2369ad2fb02c822d5eab23f842`
+- GNOME: `ghcr.io/andy10115/bazzite-tessel-gnome@sha256:8073cf6de80dfcace16443ad25591d51a6577bfba99a4739d690c00f4480a0af`
+
+Both have the immutable registry tag `build-50798015403-1` and moving tag `experimental`. CI verified the signature with the exact workflow identity `https://github.com/andy10115/bazzite-tessel/.github/workflows/build.yml@refs/heads/main` and GitHub's OIDC issuer, then verified that each promoted tag resolves to its signed digest. The bootc lint warning about generated `/var` content remains nonfatal. The package visibility for unauthenticated pulls has not been independently checked; the owner should make the selected package public before following [the rebase guide](../README.md#rebase-safely).
 
 ## Still requires verification
-- Publication, keyless signature verification, and moving-tag promotion to the exact registry digest.
 - Installation/rebase and real hardware session transitions. See [TESTING.md](TESTING.md).
 
 The most significant unknown is how the desktop behaves with Bazzite's already-configured graphical session and shared user state. No physical machine has been rebased. Do not treat this status note as a release announcement; consult the live run for later updates.
