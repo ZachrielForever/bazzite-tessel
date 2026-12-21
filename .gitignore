@@ -1,0 +1,6 @@
+rpms/
+output/
+metadata/
+*.ociarchive
+*.rpm
+*.log

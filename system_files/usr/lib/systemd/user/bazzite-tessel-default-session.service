@@ -1,0 +1,8 @@
+[Unit]
+Description=Set Tessel as the SteamOS Manager desktop session
+After=steamos-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/steamosctl set-default-desktop-session tessel.desktop
+TimeoutStartSec=25

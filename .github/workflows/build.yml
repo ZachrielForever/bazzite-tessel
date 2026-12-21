@@ -1,0 +1,225 @@
+name: Build Bazzite Tessel (experimental)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Containerfile'
+      - 'scripts/**'
+      - 'system_files/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      tessel_ref:
+        description: "Tessel branch, tag or full commit from upstream"
+        default: main
+        required: true
+        type: string
+      base_desktop:
+        description: "Build from the matching Bazzite Deck desktop variant"
+        default: kde
+        required: true
+        type: choice
+        options:
+          - kde
+          - gnome
+          - both
+      base_tag:
+        description: "Existing Bazzite Deck image tag (Fedora 45 only)"
+        default: stable
+        type: string
+        required: true
+
+# Build on integration-code changes and manual dispatch only. No scheduled upstream updates.
+permissions:
+  contents: read
+concurrency:
+  group: bazzite-tessel-build
+  cancel-in-progress: false
+
+env:
+  FEDORA_VERSION: "45"
+
+jobs:
+  rpms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make room on disposable runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Check integration script syntax
+        run: |
+          bash -n scripts/build-rpms.sh
+          bash -n scripts/install-tessel.sh
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Build Tessel RPMs from upstream in Fedora 45
+        env:
+          TESSEL_REF: ${{ inputs.tessel_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          sudo podman run --rm \
+            -e "FEDORA_VERSION=$FEDORA_VERSION" -e "TESSEL_REF=$TESSEL_REF" \
+            -e CARGO_BUILD_JOBS=2 \
+            -v "$PWD/scripts/build-rpms.sh:/build-rpms.sh:ro" \
+            -v "$PWD/output:/out" \
+            registry.fedoraproject.org/fedora:45 /bin/bash /build-rpms.sh
+      - name: Fix artifact ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" output
+      - name: Upload RPM build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessel-rpm-logs
+          path: |
+            output/logs/
+            output/rpm-manifest.txt
+            output/tessel-commit.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload Fedora 45 binary RPMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessel-f45-rpms
+          path: output/flat/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload upstream commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: tessel-source-commit
+          path: output/tessel-commit.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: rpms
+    name: Image (${{ matrix.desktop }})
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: ${{ fromJSON((inputs.base_desktop == 'both' || github.event_name == 'push') && '["kde","gnome"]' || format('["{0}"]', inputs.base_desktop)) }}
+    env:
+      BASE_DESKTOP: ${{ matrix.desktop }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tessel-f45-rpms
+          path: rpms
+      - uses: actions/download-artifact@v4
+        with:
+          name: tessel-source-commit
+          path: metadata
+      - name: Make room on disposable runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install container tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman skopeo jq
+      - name: Build derivative and rechunk it
+        env:
+          BASE_TAG: ${{ inputs.base_tag || 'stable' }}
+          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
+          commit=$(cat metadata/tessel-commit.txt)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          case "$BASE_DESKTOP" in
+            kde) base_repo=ghcr.io/ublue-os/bazzite-deck ;;
+            gnome) base_repo=ghcr.io/ublue-os/bazzite-deck-gnome ;;
+            *) echo "Invalid base desktop: $BASE_DESKTOP" >&2; exit 1 ;;
+          esac
+          base="$base_repo:$BASE_TAG"
+          # Pin the exact base resolved for this run, and record it for debugging.
+          base_digest=$(skopeo inspect --format '{{.Digest}}' "docker://$base")
+          base_pinned="$base_repo@$base_digest"
+          echo "Base: $base_pinned"
+          sudo podman build --format oci --pull=always \
+            --build-arg "BASE_IMAGE=$base_pinned" \
+            --build-arg "BASE_DESKTOP=$BASE_DESKTOP" \
+            --build-arg "FEDORA_VERSION=$FEDORA_VERSION" \
+            --build-arg "TESSEL_COMMIT=$commit" \
+            --build-arg "IMAGE_SOURCE=$IMAGE_SOURCE" \
+            --label "org.opencontainers.image.base.name=$base" \
+            --label "org.opencontainers.image.base.digest=$base_digest" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t localhost/bazzite-tessel:raw -f Containerfile .
+          # Bazzite's source images are OSTree-chunked. Inherited commit/diffid
+          # labels refer to the old filesystem layout, not this derivative.
+          # Convert to a plain bootc OCI image with content-based layers.
+          sudo podman inspect localhost/bazzite-tessel:raw > "$RUNNER_TEMP/chunkah.json"
+          sudo podman run --rm \
+            --mount type=image,src=localhost/bazzite-tessel:raw,target=/chunkah \
+            -v "$RUNNER_TEMP/chunkah.json:/chunkah-config.json:ro" \
+            quay.io/coreos/chunkah:latest build --verbose --compressed --max-layers 128 \
+              --prune /sysroot/ --label ostree.commit- --label ostree.final-diffid- \
+              --label rpmostree.inputhash- --config /chunkah-config.json \
+              --tag localhost/bazzite-tessel:experimental | sudo podman load
+          sudo podman image inspect localhost/bazzite-tessel:experimental |
+            jq -e '.[0].Config.Labels |
+              ."containers.bootc" == "1" and
+              (has("ostree.final-diffid") | not) and
+              (has("ostree.commit") | not)'
+          sudo podman run --rm --entrypoint /usr/bin/bootc \
+            localhost/bazzite-tessel:experimental container lint
+          sudo podman run --rm --entrypoint /usr/bin/rpm \
+            localhost/bazzite-tessel:experimental -q tessel-meta tessel-wc sddm steam
+          case "$BASE_DESKTOP" in
+            kde) fallback=plasma.desktop ;;
+            gnome) fallback=gnome.desktop ;;
+          esac
+          sudo podman run --rm --entrypoint /usr/bin/test \
+            localhost/bazzite-tessel:experimental -f "/usr/share/wayland-sessions/$fallback"
+          echo "BASE_PINNED=$base_pinned" >> "$GITHUB_ENV"
+          echo "TESSEL_COMMIT=$commit" >> "$GITHUB_ENV"
+      - uses: sigstore/cosign-installer@v3
+      - name: Push and sign immutable build
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-$BASE_DESKTOP"
+          immutable_tag="build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # Host tools (cosign, skopeo) use the runner user's auth file.
+          printf '%s' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          mkdir -p "$HOME/.docker"
+          printf '%s' "$GHCR_TOKEN" | podman login --authfile "$HOME/.docker/config.json" ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          sudo podman push --digestfile "$RUNNER_TEMP/image-digest" \
+            localhost/bazzite-tessel:experimental "docker://$image:$immutable_tag"
+          digest=$(cat "$RUNNER_TEMP/image-digest")
+          cosign sign --yes "$image@$digest"
+          # Move the convenient test tag only AFTER the signed immutable build is available.
+          skopeo copy --preserve-digests --authfile "$HOME/.docker/config.json" \
+            "docker://$image@$digest" "docker://$image:experimental"
+          {
+            echo "### Bazzite Tessel experimental ($BASE_DESKTOP base)"
+            echo
+            echo "- Bazzite base: \`$BASE_PINNED\`"
+            echo "- Tessel source: \`$TESSEL_COMMIT\`"
+            echo "- Moving tag: \`$image:experimental\`"
+            echo "- Exact signed image: \`$image@$digest\`"
+            echo
+            echo "Make the GHCR package public before rebasing. See README for verification and rollback."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Run only inside a disposable Fedora build container.
+set -Eeuo pipefail
+trap 'echo "RPM build failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+export LC_ALL=C.UTF-8
+: "${FEDORA_VERSION:=45}"
+: "${TESSEL_REF:=main}"
+: "${OUT:=/out}"
+: "${CARGO_BUILD_JOBS:=2}"
+export CARGO_BUILD_JOBS
+[[ "$(rpm -E '%fedora')" == "$FEDORA_VERSION" ]] || { echo "Wrong Fedora builder" >&2; exit 1; }
+mkdir -p "$OUT/rpms" "$OUT/logs" /work/{sources,rpmbuild,cargo-target}
+# Compilers and dependencies are deliberately absent from the finished OS.
+dnf5 -y install git curl tar gzip xz findutils python3 rpm-build rpmdevtools \
+    redhat-rpm-config dnf5-plugins cargo rust gcc gcc-c++ make
+git clone https://github.com/GloriousEggroll/tessel-desktop.git /work/tessel
+cd /work/tessel
+git checkout --detach "$(git rev-parse --verify --end-of-options "$TESSEL_REF^{commit}")"
+git rev-parse HEAD | tee "$OUT/tessel-commit.txt"
+specdir="$PWD/distribution/fedora"
+meta="$specdir/tessel-meta/tessel-meta.spec"
+test -f "$meta"
+# The Nobara wallpaper collection is distribution branding. Tessel's own Slate
+# wallpaper ships in tessel-wallpapers. Keep the other two non-core helpers
+# optional so Fedora can resolve the desktop even if they are not packaged.
+sed -i -E \
+  -e '/^Requires:[[:space:]]+nobara-community-wallpapers([[:space:]]|$)/d' \
+  -e 's/^Requires:([[:space:]]+)(papirus-folders|pdf4qt)([[:space:]]|$)/Recommends:\1\2\3/' \
+  "$meta"
+
+# Use upstream specs and their exact per-component source commits and lockfiles.
+# A shared build root avoids compiling GTK bindings dozens of times. No Nobara
+# binary repo, no copied .fc44 libraries, and no changes to component code.
+mapfile -t specs < <(find "$specdir" -mindepth 2 -maxdepth 2 -name '*.spec' ! -name 'tessel-meta.spec' | sort)
+specs+=("$meta")
+(( ${#specs[@]} > 20 )) || { echo "Unexpectedly few RPM specs" >&2; exit 1; }
+dnf5 -y builddep "${specs[@]}" | tee "$OUT/logs/builddep.log"
+
+prepare_sources() {
+    local spec="$1" url name commit lock work relative
+    local expanded
+    expanded=$(rpmspec -P "$spec")
+    while IFS= read -r url; do
+        [[ -n "$url" ]] || continue
+        name=${url##*/}
+        case "$url" in
+          https://github.com/GloriousEggroll/tessel-desktop/archive/*)
+            [[ -s /work/sources/$name ]] && continue
+            commit=${url%/*}; commit=${commit##*/}
+            git cat-file -e "$commit^{commit}"
+            git archive --format=tar.gz --prefix="tessel-desktop-$commit/" \
+                --output="/work/sources/$name" "$commit"
+            ;;
+          https://github.com/GloriousEggroll/tessel-desktop/raw/*)
+            relative=${url#*/raw/}; commit=${relative%%/*}; relative=${relative#*/}
+            # A wallpaper filename may be unchanged across different commits.
+            git show "$commit:$relative" > "/work/sources/$name"
+            ;;
+          https://github.com/GloriousEggroll/tessel-desktop/releases/download/vendor-*)
+            [[ -s /work/sources/$name ]] && continue
+            lock=${name##*-}; lock=${lock%.tar.xz}
+            commit=$(sed -nE 's@^Source[0-9]*:[[:space:]]+.*archive/([^/]+)/.*@\1@p' <<<"$expanded" | head -n1)
+            [[ -n "$commit" ]]
+            work=$(mktemp -d /work/vendor.XXXXXX)
+            mkdir "$work/src"
+            git archive "$commit" | tar -x -C "$work/src"
+            [[ "$(sha256sum "$work/src/Cargo.lock" | cut -c1-12)" == "$lock" ]] || {
+                echo "Cargo.lock does not match $lock in $spec" >&2; exit 1;
+            }
+            (cd "$work/src"; cargo vendor --locked --versioned-dirs "$work/vendor" >/dev/null)
+            # Follow upstream's vendor-archive format for Linux.
+            find "$work/vendor" -path '*/windows*' \( -name '*.a' -o -name '*.lib' \) -delete
+            XZ_OPT=-T2 tar -C "$work" -cJf "/work/sources/$name" vendor
+            rm -rf "$work"
+            ;;
+          https://*)
+            [[ -s /work/sources/$name ]] || curl --fail --location --retry 3 --output "/work/sources/$name" "$url"
+            ;;
+          *)
+            test -f "$(dirname "$spec")/$name"
+            cp "$(dirname "$spec")/$name" "/work/sources/$name"
+            ;;
+        esac
+    done < <(sed -nE 's/^(Source|Patch)[0-9]*:[[:space:]]*([^[:space:]]+).*/\2/p' <<<"$expanded")
+}
+
+for spec in "${specs[@]}"; do
+    name=$(basename "$spec" .spec)
+    echo "::group::Building $name"
+    prepare_sources "$spec"
+    rpmbuild -bb "$spec" \
+        --define "_topdir /work/rpmbuild" \
+        --define "_sourcedir /work/sources" \
+        --define "_rpmdir $OUT/rpms" \
+        --define "tessel_cargo_target_dir /work/cargo-target" \
+        --define "_smp_mflags -j$CARGO_BUILD_JOBS" \
+        2>&1 | tee "$OUT/logs/$name.log"
+    echo "::endgroup::"
+done
+
+# Keep a flat set of binary RPMs for image assembly; debug artifacts aren't needed.
+mkdir -p "$OUT/flat"
+find "$OUT/rpms" -type f -name '*.rpm' ! -name '*-debuginfo-*' ! -name '*-debugsource-*' \
+    -exec cp -t "$OUT/flat" {} +
+shopt -s nullglob
+rpms=("$OUT"/flat/*.rpm)
+(( ${#rpms[@]} > 20 ))
+for package in "${rpms[@]}"; do
+    release=$(rpm -qp --qf '%{RELEASE}' "$package")
+    [[ "$release" == *".fc$FEDORA_VERSION"* ]] || { echo "Unexpected RPM release: $package ($release)" >&2; exit 1; }
+done
+rpm -qp --qf '%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n' "${rpms[@]}" | sort > "$OUT/rpm-manifest.txt"
+(cd "$OUT/flat"; sha256sum *.rpm > SHA256SUMS)
