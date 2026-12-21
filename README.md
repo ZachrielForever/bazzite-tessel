@@ -16,11 +16,11 @@ The initial test keeps Plasma or GNOME available as a fallback, including its ex
 
 1. Open the [Actions tab](https://github.com/andy10115/bazzite-tessel/actions). The initial push and subsequent integration-code changes on `main` automatically build both variants. No scheduled rebuilds are enabled.
 2. Open **Actions → Build Bazzite Tessel (experimental) → Run workflow**. Choose `kde` if already using Bazzite Deck KDE (the default), or `gnome` if already using Bazzite Deck GNOME. Choose `both` to build both with a single RPM build and two independent image jobs. Leave Tessel ref at `main` and base tag at `stable` for the first run. Use a full Tessel commit instead to reproduce a previous build. Manual dispatch defaults to KDE.
-3. The RPM job compiles all Tessel components in a disposable Fedora 45 container. If it fails, download **tessel-rpm-logs** and send the failed step / relevant log.
-4. The image job assembles and lints the bootc image, rechunks it to remove stale inherited OSTree metadata, publishes an immutable build tag and signs the digest with GitHub's keyless Cosign identity. After signing it promotes the `experimental` tag within the corresponding suffixed package. A KDE build cannot overwrite the GNOME package or the original unsuffixed v0.1 package.
+3. The parallel base-check jobs resolve and verify the Bazzite base images before image assembly. The RPM job compiles all Tessel components in a disposable Fedora 45 container. If it fails, download **tessel-rpm-logs** and send the failed step / relevant log.
+4. The image job assembles and lints the bootc image, keeps upstream OCI layers when possible (rechunks only if legacy inherited OSTree metadata requires it), publishes an immutable build tag and signs the digest with GitHub's keyless Cosign identity. After signing it promotes the `experimental` tag within the corresponding suffixed package. A KDE build cannot overwrite the GNOME package or the original unsuffixed v0.1 package.
 5. Make the selected GHCR package(s) **public** from its package settings so the handheld can pull it without a registry login. GitHub often creates packages private, even from public repos. No personal access token or signing secret is required for this workflow; the repository's Actions package publishing and OIDC permissions must be allowed.
 
-Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation, full Bazzite image rechunk). The Actions summary contains the exact base digest, Tessel commit and published image digest. The two jobs use different runners so the Fedora build toolchain does not compete with the large image on disk. Builds run on integration-code changes to main or by explicit manual dispatch; each run pulls upstream cleanly. README-only changes do not rebuild. There are no scheduled rebuilds. A newer integration push supersedes an obsolete in-progress build; manual runs queue.
+Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation, large Bazzite base pull; legacy bases may require rechunking). Each build verifies the exact Bazzite base against its public signing key; if upstream rotates its key, review and update `keys/bazzite-cosign.pub` from the official repository before rebuilding. The Actions summary contains the exact base digest, Tessel commit and published image digest. The two jobs use different runners so the Fedora build toolchain does not compete with the large image on disk. Builds run on integration-code changes to main or by explicit manual dispatch; each run pulls upstream cleanly. README-only changes do not rebuild. There are no scheduled rebuilds. A newer integration push supersedes an obsolete in-progress build; manual runs queue.
 
 ## What changes
 
@@ -29,8 +29,8 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 - Tessel's native `/usr/share/wayland-sessions/tessel.desktop` launches `/usr/lib/tessel/tessel-session-launch`.
 - SDDM is explicitly retained; the Tessel greetd greeter can be installed as a dependency but neither greetd nor tessel-login is enabled.
 - Bazzite's existing SteamOS Manager vendor `platform.toml` default and autologin helper use `tessel.desktop` only in the matching Kinoite (KDE) or Silverblue (GNOME) branch. A user systemd oneshot sets the desktop target through `steamosctl set-default-desktop-session tessel.desktop` when the existing SteamOS Manager user service starts.
-- The SteamOS Manager capability is checked even when it is provided by the current `steamos-manager-powerstation` RPM. No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and rechunk.
-- Final image preserves the bootc label; the inherited OSTree commit and final-diffid labels are dropped during Chunkah conversion (the base image's metadata describes the old layer layout).
+- The SteamOS Manager capability is checked even when it is provided by the current `steamos-manager-powerstation` RPM. No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and final image validation.
+- Final image preserves the bootc label and reusable upstream layers on current Bazzite OCI bases. Legacy inherited OSTree commit/final-diffid metadata triggers a Chunkah conversion using the tool digest adopted by Bazzite. Bazzite’s exact upstream digest is verified against the vendored [public signing key](https://github.com/ublue-os/bazzite/blob/main/cosign.pub) before building; the child digest is separately signed and verified with GitHub OIDC.
 
 ## Rebase safely
 
@@ -38,7 +38,7 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 
 ### Back up before testing
 
-A pinned deployment protects the OS, not mutable data. At a minimum, back up your important files and `/var/home` (including dotfiles), plus `/etc`. Check your layout with `findmnt -T /var/home`, `findmnt -T /etc` and `sudo btrfs subvolume show /var/home`. If `/var/home` is a separate Btrfs subvolume, make a read-only snapshot outside that subvolume on the same filesystem before testing; otherwise make a normal backup to a different drive. A snapshot is not a substitute for an independent backup. Do not restore an entire home snapshot over a live login session; restore files from it after stopping the affected session.
+A pinned deployment protects the OS, not mutable data. At a minimum, back up your important files and `/var/home` (including dotfiles), plus `/etc`. Check your layout with `findmnt -T /var/home`, `findmnt -T /etc` and `sudo btrfs subvolume show /var/home`. If `/var/home` is a separate Btrfs subvolume, make a read-only snapshot outside that subvolume on the same filesystem before testing; otherwise make a normal backup to a different drive. A snapshot is not a substitute for an independent backup. See [the detailed test checklist](docs/TESTING.md) for an example snapshot procedure. Do not restore an entire home snapshot over a live login session; restore files from it after stopping the affected session.
 
 Pin the currently working deployment (first confirm its index with `ostree admin status`; assume index 0 below only if it is the working deployment):
 
@@ -48,7 +48,7 @@ sudo ostree admin status
 sudo ostree admin pin 0
 ```
 
-Use the **exact image digest in the successful workflow summary** for the first test. Replace OWNER/REPO (the GitHub source repository), OWNER/IMAGE (the chosen suffixed GHCR package), and DIGEST with actual values. For example, the source repo is `andy10115/bazzite-tessel` and the KDE package is `andy10115/bazzite-tessel-kde`. The digest includes the `sha256:` prefix. Keep the certificate identity pointing to the source repository, not the package. If you already have Cosign, verify the GitHub identity before rebasing:
+Use the **exact image digest in the successful workflow summary** for the first test. Replace OWNER/REPO (the GitHub source repository), OWNER/IMAGE (the chosen suffixed GHCR package), and DIGEST with actual values. For example, the source repo is `andy10115/bazzite-tessel` and the KDE package is `andy10115/bazzite-tessel-kde`. The digest includes the `sha256:` prefix. Keep the certificate identity pointing to the source repository, not the package. Using Cosign 3.1.3 or newer, verify the GitHub identity before rebasing:
 
 ```sh
 cosign verify \
@@ -116,6 +116,7 @@ Do not run both. The previous deployment is only a system rollback, not a backup
 
 ## Diagnostic checkpoints
 
+- **Base check:** verify the official base digest before the image build. If this fails because a tag is missing, select a valid Fedora 45 base; if signature verification fails, inspect the upstream signing key rather than bypassing it.
 - **RPM build:** Fedora dependency solver and Cargo vendor failures are reported in the RPM job; if it fails after a spec begins compiling, see that component's log in `tessel-rpm-logs`.
 - **Image assembly:** failed dependency resolution is different from a package preservation check. Do not use `--allowerasing` or force a graphics-stack replacement to get a green build.
 - **Publication:** check that the intended variant passed both `bootc container lint` and package/session checks, and that Cosign signed the exact digest before the experimental tag was promoted.
