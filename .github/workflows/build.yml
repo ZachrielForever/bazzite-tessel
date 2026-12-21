@@ -35,7 +35,8 @@ permissions:
   contents: read
 concurrency:
   group: bazzite-tessel-build
-  cancel-in-progress: false
+  # A newer integration push supersedes an obsolete build; manual runs queue.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   FEDORA_VERSION: "45"

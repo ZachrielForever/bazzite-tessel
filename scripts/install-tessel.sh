@@ -21,7 +21,10 @@ esac
     echo "Bazzite base and Tessel RPM Fedora versions do not match." >&2; exit 1;
 }
 # Confirm that we're modifying the expected Deck image, rather than creating a new OS.
-for p in sddm steam steamos-manager; do rpm -q "$p"; done
+for p in sddm steam; do rpm -q "$p"; done
+# Bazzite F45 currently ships steamos-manager-powerstation, which Provides
+# steamos-manager. Query the capability, not the old RPM name.
+rpm -q --whatprovides steamos-manager
 command -v gamescope
 test -f "/usr/share/wayland-sessions/$fallback"
 base_image_name=$(jq -er '."base-image-name"' /usr/share/ublue-os/image-info.json)
@@ -90,6 +93,8 @@ test -f /usr/share/wayland-sessions/tessel.desktop
 grep -q '^Exec=/usr/lib/tessel/tessel-session-launch$' /usr/share/wayland-sessions/tessel.desktop
 test -x /usr/lib/tessel/tessel-session-launch
 test -x /usr/bin/steamosctl
+test -x /usr/bin/return-to-gamemode
+grep -Fq set-default-desktop-session <<<"$(/usr/bin/steamosctl --help)"
 test -f /usr/lib/systemd/user/steamos-manager.service || {
     echo "SteamOS Manager user service not found; inspect its unit name." >&2; exit 1;
 }

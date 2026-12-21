@@ -20,7 +20,7 @@ The initial test keeps Plasma or GNOME available as a fallback, including its ex
 4. The image job assembles and lints the bootc image, rechunks it to remove stale inherited OSTree metadata, publishes an immutable build tag and signs the digest with GitHub's keyless Cosign identity. After signing it promotes the `experimental` tag within the corresponding suffixed package. A KDE build cannot overwrite the GNOME package or the original unsuffixed v0.1 package.
 5. Make the selected GHCR package(s) **public** from its package settings so the handheld can pull it without a registry login. GitHub often creates packages private, even from public repos. No personal access token or signing secret is required for this workflow; the repository's Actions package publishing and OIDC permissions must be allowed.
 
-Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation, full Bazzite image rechunk). The Actions summary contains the exact base digest, Tessel commit and published image digest. The two jobs use different runners so the Fedora build toolchain does not compete with the large image on disk. Builds run on integration-code changes to main or by explicit manual dispatch; each run pulls upstream cleanly. README-only changes do not rebuild. There are no scheduled rebuilds.
+Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation, full Bazzite image rechunk). The Actions summary contains the exact base digest, Tessel commit and published image digest. The two jobs use different runners so the Fedora build toolchain does not compete with the large image on disk. Builds run on integration-code changes to main or by explicit manual dispatch; each run pulls upstream cleanly. README-only changes do not rebuild. There are no scheduled rebuilds. A newer integration push supersedes an obsolete in-progress build; manual runs queue.
 
 ## What changes
 
@@ -29,7 +29,7 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 - Tessel's native `/usr/share/wayland-sessions/tessel.desktop` launches `/usr/lib/tessel/tessel-session-launch`.
 - SDDM is explicitly retained; the Tessel greetd greeter can be installed as a dependency but neither greetd nor tessel-login is enabled.
 - Bazzite's existing autologin helper uses `tessel.desktop` only in the matching Kinoite (KDE) or Silverblue (GNOME) branch. A user systemd oneshot sets the desktop target through `steamosctl set-default-desktop-session tessel.desktop` when the existing SteamOS Manager user service starts.
-- No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and rechunk.
+- The SteamOS Manager capability is checked even when it is provided by the current `steamos-manager-powerstation` RPM. No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and rechunk.
 - Final image preserves the bootc label; the inherited OSTree commit and final-diffid labels are dropped during Chunkah conversion (the base image's metadata describes the old layer layout).
 
 ## Rebase safely
@@ -113,6 +113,15 @@ steamosctl set-default-desktop-session gnome.desktop
 ```
 
 Do not run both. The previous deployment is only a system rollback, not a backup of personal data.
+
+## Diagnostic checkpoints
+
+- **RPM build:** Fedora dependency solver and Cargo vendor failures are reported in the RPM job; if it fails after a spec begins compiling, see that component's log in `tessel-rpm-logs`.
+- **Image assembly:** failed dependency resolution is different from a package preservation check. Do not use `--allowerasing` or force a graphics-stack replacement to get a green build.
+- **Publication:** check that the intended variant passed both `bootc container lint` and package/session checks, and that Cosign signed the exact digest before the experimental tag was promoted.
+- **Runtime:** a built image can still fail to boot or switch sessions. Do not rebase solely because a package exists in GHCR.
+
+The upstream DE currently comprises 45 packaged components, including its own labwc-based compositor with private static wlroots, a portal backend, and Rust/GTK applications. The matching Bazzite base already integrates SteamOS Manager and SDDM; Fedora supplies the core development libraries. The runtime package solver must still confirm any extra programs from Bazzite's existing enabled repos (including the Terra and RPM Fusion stack where applicable). No extra permanent repo is added here.
 
 ## Scope and limitations
 
