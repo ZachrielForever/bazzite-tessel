@@ -12,6 +12,8 @@ This is deliberately a thin derivative of the official Bazzite Deck images (Fedo
 
 The initial test keeps Plasma or GNOME available as a fallback, including its existing desktop session, settings tools and portal packages. Tessel becomes the intended Desktop Mode session. After verifying Game Mode ↔ Tessel, we can consider trimming the original desktop; that is deliberately outside the first experiment. The KDE variant does not install GNOME as a desktop environment.
 
+For the verified checkpoints and current bring-up status, see [BUILD-NOTES.md](docs/BUILD-NOTES.md). For physical-hardware validation and backups, see [TESTING.md](docs/TESTING.md).
+
 ## First build: GitHub
 
 1. Open the [Actions tab](https://github.com/andy10115/bazzite-tessel/actions). The initial push and subsequent integration-code changes on `main` automatically build both variants. No scheduled rebuilds are enabled.
