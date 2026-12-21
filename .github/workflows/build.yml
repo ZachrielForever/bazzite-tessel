@@ -278,6 +278,20 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: 'v3.1.3'
+      - name: Authenticate GHCR before building
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$DOCKER_CONFIG"
+          # Skopeo authenticates without opening Podman's local image storage.
+          # Use a fresh, Docker-compatible auths file shared by all registry tools.
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$DOCKER_CONFIG/config.json" \
+            -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+          jq -e '.auths["ghcr.io"].auth | type == "string" and length > 0' \
+            "$DOCKER_CONFIG/config.json" >/dev/null
       - name: Build and validate derivative
         env:
           BASE_TAG: ${{ inputs.base_tag || 'stable' }}
@@ -352,35 +366,42 @@ jobs:
             localhost/bazzite-tessel:experimental -f "/usr/share/wayland-sessions/$fallback"
           echo "BASE_PINNED=$base_pinned" >> "$GITHUB_ENV"
           echo "TESSEL_COMMIT=$commit" >> "$GITHUB_ENV"
-      - name: Push and sign immutable build
+      - name: Push immutable build
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}-$BASE_DESKTOP"
           immutable_tag="build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          # Host tools (cosign, skopeo) use the runner user's auth file.
-          printf '%s' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          mkdir -p "$HOME/.docker"
-          printf '%s' "$GHCR_TOKEN" | podman login --authfile "$HOME/.docker/config.json" ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          sudo podman push --digestfile "$RUNNER_TEMP/image-digest" \
+          # Keep Podman rootful, just like the build and validation commands.
+          sudo podman push --authfile "$DOCKER_CONFIG/config.json" --digestfile "$RUNNER_TEMP/image-digest" \
             localhost/bazzite-tessel:experimental "docker://$image:$immutable_tag"
           pushed_digest=$(cat "$RUNNER_TEMP/image-digest")
           # Read the digest that GHCR actually serves before signing.
-          digest=$(skopeo inspect --authfile "$HOME/.docker/config.json" --format '{{.Digest}}' "docker://$image:$immutable_tag")
+          digest=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:$immutable_tag")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           if [[ "$digest" != "$pushed_digest" ]]; then
             echo "Registry returned $digest (local push reported $pushed_digest)"
           fi
+          printf 'PUBLISHED_IMAGE=%s\nPUBLISHED_DIGEST=%s\n' "$image" "$digest" >> "$GITHUB_ENV"
+      - name: Sign, verify and promote immutable build
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          image="$PUBLISHED_IMAGE"
+          digest="$PUBLISHED_DIGEST"
+          [[ "$image" == "ghcr.io/${GITHUB_REPOSITORY,,}-$BASE_DESKTOP" ]]
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           cosign sign --yes "$image@$digest"
           cosign verify \
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/build.yml@$GITHUB_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$image@$digest"
           # Move the convenient test tag only AFTER the signed immutable build is available.
-          skopeo copy --preserve-digests --authfile "$HOME/.docker/config.json" \
+          skopeo copy --preserve-digests --authfile "$DOCKER_CONFIG/config.json" \
             "docker://$image@$digest" "docker://$image:experimental"
-          promoted=$(skopeo inspect --authfile "$HOME/.docker/config.json" --format '{{.Digest}}' "docker://$image:experimental")
+          promoted=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:experimental")
           [[ "$promoted" == "$digest" ]]
           {
             echo "### Bazzite Tessel experimental ($BASE_DESKTOP base)"
@@ -392,3 +413,6 @@ jobs:
             echo
             echo "Make the GHCR package public before rebasing. See README for verification and rollback."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary registry credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ghcr-auth/config.json"

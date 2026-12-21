@@ -1,12 +1,12 @@
 # Build bring-up notes
 
-Last completed integration run: [GitHub Actions build #6](https://github.com/andy10115/bazzite-tessel/actions/runs/50734858334). All 45 RPMs compiled and installed on both derivatives. The image jobs failed only at the obsolete finalization command, which this retry replaces with the upstream bootc-native lint pattern. See the [live Actions page](https://github.com/andy10115/bazzite-tessel/actions) for the next run.
+Last completed integration run: [GitHub Actions build #7](https://github.com/andy10115/bazzite-tessel/actions/runs/50777528256). Both derivatives built successfully, including bootc lint and final package/session checks. The publication step failed at the second (rootless) Podman login. See the [live Actions page](https://github.com/andy10115/bazzite-tessel/actions) for the next run.
 
 ## Verified so far
 
 - The source build uses the upstream Fedora package specifications (45 component directories at the time of initial inspection), with the original source commits and lockfiles.
 - Run #5 resolved the full Fedora 45 build dependency transaction and successfully produced **40 binary RPMs** (including the session, shell, settings, dock and wallpapers). The private compositor `tessel-wc` was the first failed build; the remaining specifications and image assembly were not reached.
-- Both run #6 base-image preflight jobs completed successfully. Their resolved official Bazzite images and verified digests are:
+- Both run #6 and #7 base-image preflight jobs completed successfully. Their resolved official Bazzite images and verified digests are:
 
   - KDE: `ghcr.io/ublue-os/bazzite-deck@sha256:b746ee32f3af052e095e1af2c8146e254fdacbd4dae38d26987e014ee4a03993`
   - GNOME: `ghcr.io/ublue-os/bazzite-deck-gnome@sha256:c3717ec4fa01ed26befbe25a993548342c38bd7dd1013a8e752527a7bbbd0f3d`
@@ -32,11 +32,15 @@ Local validation applied the patch to the exact failed source and compiled its s
 
 Both image failures in run #6 were caused by `ostree container commit` returning "Not in an ostree-based container environment" **after** successful installation and integration checks. The current [Bazzite Containerfile](https://github.com/ublue-os/bazzite/blob/main/Containerfile) uses `RUN --mount=type=tmpfs,target=/run --network=none bootc container lint` instead. The derivative now follows that same pattern and retains final image lint and registry signing checks.
 
-An optional manual `rpm_reuse_run_id` input (or explicit `RPM-Reuse-Run: <run ID>` commit trailer on a main-branch integration push) reuses the earlier successful RPM and source-commit artifacts. It checks same-repository main-branch workflow provenance, successful compilation, matching Fedora version and exact builder-script blob, then checks the RPM SHA256 manifest. An expired artifact or changed builder fails the retry; leave the input/trailer absent to build fresh. The next build intentionally reuses run #6's artifacts; other normal builds fetch and compile the requested upstream ref as before. The retry validation was exercised locally with a mocked GitHub API and a deliberately corrupted RPM fixture; the live cross-run artifact download remains to be verified.
+An optional manual `rpm_reuse_run_id` input (or explicit `RPM-Reuse-Run: <run ID>` commit trailer on a main-branch integration push) reuses the earlier successful RPM and source-commit artifacts. It checks same-repository main-branch workflow provenance, successful compilation, matching Fedora version and exact builder-script blob, then checks the RPM SHA256 manifest. An expired artifact or changed builder fails the retry; leave the input/trailer absent to build fresh. Run #7 successfully reused run #6's artifacts, verified all checksums, and re-uploaded the exact RPM set without recompiling. Other normal builds fetch and compile the requested upstream ref as before. The retry validation was also exercised locally with a mocked GitHub API and a deliberately corrupted RPM fixture.
+
+## Image validation passed; registry login fix
+
+Both run #7 image jobs successfully assembled the derivative, removed the inherited OSTree metadata via Chunkah, validated final OCI labels, passed bootc lint (13 checks passed, 1 skipped, 1 warning), queried the installed Tessel/SDDM/Steam packages, and checked their matching fallback session. The nonfatal lint warning concerns build-generated `/var` content, including DNF/ldconfig caches and the disabled greetd greeter's home configuration; live `/var` remains persistent on a rebase. These files are not required by the enabled Tessel/SDDM stack. No failure was ignored or lint disabled.
+
+Both jobs' first rootful registry login succeeded, but the second, non-root Podman login failed opening the runner's rootless image storage (`/run/user/1001/containers/overlay: permission denied`). Nothing had been pushed yet. The workflow now uses Skopeo for a storage-independent login **before** the container build, writes a private temporary auth file, passes it explicitly to rootful Podman and Skopeo, and sets `DOCKER_CONFIG` for Cosign. The authenticated push and the sign/verify/tag promotion are separate steps; credentials are removed at job completion. Local mocked tests cover the shared auth file, rootful push, and mandatory successful verification before promotion. Actual registry upload and signature verification still require a successful Actions run. This retry uses the same proven RPMs from run #6.
 
 ## Still requires verification
-
-- Container finalization, bootc lint, final OCI image metadata, and delivery of the assembled images.
 - Publication, keyless signature verification, and moving-tag promotion to the exact registry digest.
 - Installation/rebase and real hardware session transitions. See [TESTING.md](TESTING.md).
 
