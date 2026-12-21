@@ -27,6 +27,7 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 ## What changes
 
 - Uses upstream Tessel RPM specs and their component-specific source commits and Cargo.lock dependencies; the RPMs target F45, not Nobara's F44 binaries.
+- The private wlroots compositor has one conditional Fedora 45 source patch for the libinput 1.33 enum; it retains the existing behavior of ignoring unimplemented switch types. See [BUILD-NOTES.md](docs/BUILD-NOTES.md) for the precise failure and patch.
 - The metapackage stops requiring the Nobara-branded wallpaper collection; Tessel's own Slate wallpaper remains. Papirus folder recoloring and PDF4QT are weak dependencies rather than hard requirements. Weak deps are disabled for the image install, so neither is guaranteed; the existing desktop PDF viewer can be used if installed (e.g. Okular on KDE). Tessel may still need its MIME defaults adjusted. No replacement Nobara updater is installed.
 - Tessel's native `/usr/share/wayland-sessions/tessel.desktop` launches `/usr/lib/tessel/tessel-session-launch`.
 - SDDM is explicitly retained; the Tessel greetd greeter can be installed as a dependency but neither greetd nor tessel-login is enabled.

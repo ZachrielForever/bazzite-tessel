@@ -12,7 +12,7 @@ export CARGO_BUILD_JOBS
 mkdir -p "$OUT/rpms" "$OUT/logs" /work/{sources,rpmbuild,cargo-target}
 # Compilers and dependencies are deliberately absent from the finished OS.
 dnf5 -y install git curl tar gzip xz findutils python3 rpm-build rpmdevtools \
-    redhat-rpm-config dnf5-plugins cargo rust gcc gcc-c++ make
+    redhat-rpm-config dnf5-plugins cargo rust gcc gcc-c++ make patch
 git clone https://github.com/GloriousEggroll/tessel-desktop.git /work/tessel
 cd /work/tessel
 git checkout --detach "$(git rev-parse --verify --end-of-options "$TESSEL_REF^{commit}")"
@@ -28,11 +28,61 @@ sed -i -E \
   -e 's/^Requires:([[:space:]]+)(papirus-folders|pdf4qt)([[:space:]]|$)/Recommends:\1\2\3/' \
   "$meta"
 
+# Fedora 45 uses libinput 1.33, which added CAMERA_LENS_COVER. Older bundled
+# wlroots handles unsupported switches by logging and returning, but the enum
+# switch triggers -Werror=switch without a default. Preserve that behavior and
+# all warning checks; apply only when the original upstream code still matches.
+wc="$specdir/tessel-wc/tessel-wc.spec"
+wc_patch="$(dirname "$wc")/bazzite-libinput-unknown-switch.patch"
+wc_path=components/wc/subprojects/wlroots/backend/libinput/switch.c
+wc_commit=$(rpmspec -P "$wc" | sed -nE 's@^Source0:[[:space:]]+.*archive/([^/]+)/.*@\1@p')
+[[ "$wc_commit" =~ ^[0-9a-f]{40}$ ]]
+cat > "$wc_patch" <<'PATCH'
+--- a/components/wc/subprojects/wlroots/backend/libinput/switch.c
++++ b/components/wc/subprojects/wlroots/backend/libinput/switch.c
+@@ -37,6 +37,10 @@ static bool switch_type_from_libinput(enum libinput_switch type, enum wlr_switch_
+ 		*out = WLR_SWITCH_TYPE_KEYPAD_SLIDE;
+ 		return true;
+ #endif
++	/* Ignore switch types wlroots doesn't implement (e.g. camera lens cover
++	 * in libinput 1.33). The caller already handles a false return. */
++	default:
++		break;
+ 	}
+ 	return false;
+ }
+PATCH
+wc_source=$(mktemp /work/wc-switch.XXXXXX)
+git show "$wc_commit:$wc_path" > "$wc_source"
+if patch --batch --forward --fuzz=0 --dry-run "$wc_source" < "$wc_patch"; then
+    python3 - "$wc" <<'PY'
+import pathlib
+import re
+import sys
+
+spec = pathlib.Path(sys.argv[1])
+text = spec.read_text()
+text, n = re.subn(r"^(Source0:.*)$", r"\1\nPatch900:       bazzite-libinput-unknown-switch.patch", text, flags=re.M)
+assert n == 1, "Unknown tessel-wc Source0 layout"
+text, n = re.subn(r"^(%autosetup) -n (tessel-desktop-.*)$", r"\1 -p1 -n \2", text, flags=re.M)
+assert n == 1, "Unknown tessel-wc %autosetup layout"
+text, n = re.subn(r"^(Release:[^\n]+)$", r"\1.bazzite1", text, flags=re.M)
+assert n == 1, "Unknown tessel-wc release layout"
+spec.write_text(text)
+PY
+    echo "Applying the Fedora 45 libinput compatibility patch to tessel-wc $wc_commit"
+else
+    echo "Compatibility patch no longer matches; compiling upstream compositor unchanged"
+fi
+rm -f "$wc_source"
+
 # Use upstream specs and their exact per-component source commits and lockfiles.
 # A shared build root avoids compiling GTK bindings dozens of times. No Nobara
-# binary repo, no copied .fc44 libraries, and no changes to component code.
-mapfile -t specs < <(find "$specdir" -mindepth 2 -maxdepth 2 -name '*.spec' ! -name 'tessel-meta.spec' | sort)
-specs+=("$meta")
+# binary repo or copied .fc44 libraries; the targeted compatibility patch above
+# is the sole component-code change.
+mapfile -t remaining_specs < <(find "$specdir" -mindepth 2 -maxdepth 2 -name '*.spec' ! -name 'tessel-meta.spec' ! -name 'tessel-wc.spec' | sort)
+# The private compositor builds first, so a changed graphics/input API fails fast.
+specs=("$wc" "${remaining_specs[@]}" "$meta")
 (( ${#specs[@]} > 20 )) || { echo "Unexpectedly few RPM specs" >&2; exit 1; }
 dnf5 -y builddep "${specs[@]}" | tee "$OUT/logs/builddep.log"
 
