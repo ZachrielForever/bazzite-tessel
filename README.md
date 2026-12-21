@@ -28,7 +28,7 @@ Build times may be substantial on a free runner (44+ RPMs, GTK Rust compilation,
 - The metapackage stops requiring the Nobara-branded wallpaper collection; Tessel's own Slate wallpaper remains. Papirus folder recoloring and PDF4QT are weak dependencies rather than hard requirements. Weak deps are disabled for the image install, so neither is guaranteed; the existing desktop PDF viewer can be used if installed (e.g. Okular on KDE). Tessel may still need its MIME defaults adjusted. No replacement Nobara updater is installed.
 - Tessel's native `/usr/share/wayland-sessions/tessel.desktop` launches `/usr/lib/tessel/tessel-session-launch`.
 - SDDM is explicitly retained; the Tessel greetd greeter can be installed as a dependency but neither greetd nor tessel-login is enabled.
-- Bazzite's existing autologin helper uses `tessel.desktop` only in the matching Kinoite (KDE) or Silverblue (GNOME) branch. A user systemd oneshot sets the desktop target through `steamosctl set-default-desktop-session tessel.desktop` when the existing SteamOS Manager user service starts.
+- Bazzite's existing SteamOS Manager vendor `platform.toml` default and autologin helper use `tessel.desktop` only in the matching Kinoite (KDE) or Silverblue (GNOME) branch. A user systemd oneshot sets the desktop target through `steamosctl set-default-desktop-session tessel.desktop` when the existing SteamOS Manager user service starts.
 - The SteamOS Manager capability is checked even when it is provided by the current `steamos-manager-powerstation` RPM. No Bazzite Game Mode packages are removed or replaced. The install checks the before/after package NEVRAs of core graphics, gaming and boot components and refuses changes that remove or replace the existing matched desktop stack. It verifies the original Wayland session is still present after the install and rechunk.
 - Final image preserves the bootc label; the inherited OSTree commit and final-diffid labels are dropped during Chunkah conversion (the base image's metadata describes the old layer layout).
 
@@ -82,7 +82,7 @@ systemctl --user status bazzite-tessel-default-session.service
 ```
 
 3. Select **Switch to Desktop** in Steam. Tessel should launch. Test audio, Wi-Fi, multi-monitor, VRR, Flatpak file chooser/screen share, suspend, keyboard, and a Return to Gaming Mode launch.
-4. Bazzite's existing Return to Gaming Mode desktop entry remains installed. If Tessel doesn't show it, test the same native command from Ptyxis:
+4. Bazzite's existing Return to Gaming Mode helper remains installed, and a menu entry calls the same helper from Tessel. If it is not visible, test the native command from Ptyxis:
 
 ```sh
 steamosctl switch-to-game-mode
@@ -121,7 +121,7 @@ Do not run both. The previous deployment is only a system rollback, not a backup
 - **Publication:** check that the intended variant passed both `bootc container lint` and package/session checks, and that Cosign signed the exact digest before the experimental tag was promoted.
 - **Runtime:** a built image can still fail to boot or switch sessions. Do not rebase solely because a package exists in GHCR.
 
-The upstream DE currently comprises 45 packaged components, including its own labwc-based compositor with private static wlroots, a portal backend, and Rust/GTK applications. The matching Bazzite base already integrates SteamOS Manager and SDDM; Fedora supplies the core development libraries. The runtime package solver must still confirm any extra programs from Bazzite's existing enabled repos (including the Terra and RPM Fusion stack where applicable). No extra permanent repo is added here.
+The upstream DE currently comprises 45 packaged components, including its own labwc-based compositor with private static wlroots, a portal backend, and Rust/GTK applications. The matching Bazzite base already integrates SteamOS Manager and SDDM; Fedora supplies the core development libraries. The runtime package solver must still confirm any extra programs from Bazzite's existing enabled repos (including the Terra and RPM Fusion stack where applicable). Bazzite disables Terra at finalization; the image install temporarily enables its existing Terra repo with an include filter for `mpvpaper` only. No extra permanent repo is added or enabled. The post-transaction cleanup restores Bazzite’s vendor-account layout and hardlinks the new RPM database to the rpm-ostree base database.
 
 ## Scope and limitations
 
@@ -131,6 +131,8 @@ This is an experimental project: a green image build does not establish live des
 
 References:
 - [Tessel upstream packaging](https://github.com/GloriousEggroll/tessel-desktop/tree/main/distribution/fedora)
+- [Bazzite image finalization](https://github.com/ublue-os/bazzite/blob/main/build_files/bazzite-deck/04-finalize.sh)
+- [Bazzite RPM database cleanup](https://github.com/ublue-os/bazzite/blob/main/build_files/cleanup.sh)
 - [Bazzite autologin helper](https://github.com/ublue-os/bazzite/blob/main/system_files/deck/shared/usr/libexec/bazzite-autologin)
 - [Bazzite rebase guide](https://docs.bazzite.gg/Installing_and_Managing_Software/Updates_Rollbacks_and_Rebasing/rebase_guide/)
 - [Chunkah bootc image conversion](https://github.com/coreos/chunkah)

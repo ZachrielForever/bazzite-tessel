@@ -26,6 +26,11 @@ for p in sddm steam; do rpm -q "$p"; done
 # steamos-manager. Query the capability, not the old RPM name.
 rpm -q --whatprovides steamos-manager
 command -v gamescope
+# Capture /etc system accounts before the package transaction. New accounts
+# belong in vendor nss-altfiles files, as in Bazzite finalization.
+accounts_before=$(mktemp -d)
+cp /etc/passwd /etc/group "$accounts_before/"
+trap 'rm -rf "$accounts_before"' EXIT
 test -f "/usr/share/wayland-sessions/$fallback"
 base_image_name=$(jq -er '."base-image-name"' /usr/share/ublue-os/image-info.json)
 [[ "$base_image_name" == *"$expected_base"* ]] || {
@@ -41,7 +46,7 @@ desktop_before=$(desktop_snapshot)
 # Preserve core package NEVRAs: DNF must not replace the Bazzite gaming stack.
 snapshot() {
     rpm -qa --qf '%{NAME} %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' |
-        awk '$1 ~ /^(kernel($|-)|mesa($|-)|gamescope($|-)|steam($|-)|steamos-manager($|-)|sddm($|-)|inputplumber($|-)|powerstation($|-)|bootc($|-)|rpm-ostree($|-))/ {print $2}' | sort
+        awk '$1 ~ /^(kernel($|-)|mesa($|-)|libdrm($|-)|libinput($|-)|pipewire($|-)|wireplumber($|-)|gamescope($|-)|steam($|-)|steamos-manager($|-)|sddm($|-)|inputplumber($|-)|powerstation($|-)|bootc($|-)|rpm-ostree($|-))/ {print $2}' | sort
 }
 before=$(snapshot)
 (cd /run/tessel-rpms; sha256sum -c SHA256SUMS)
@@ -50,7 +55,12 @@ packages=(/run/tessel-rpms/*.rpm)
 (( ${#packages[@]} > 20 )) || exit 1
 # Only unsigned local, CI-built RPMs are exempted. Repository verification
 # remains unchanged; do not use --nogpgcheck or import the Nobara repositories.
+# Bazzite deliberately disables Terra during finalization. Tessel-shell needs
+# video wallpaper provider mpvpaper, which Terra packages. Enable only that
+# package from the existing repo for this one transaction, never persist it.
 dnf5 -y --setopt=localpkg_gpgcheck=0 --setopt=install_weak_deps=False \
+    --enable-repo=terra --setopt=terra.includepkgs=mpvpaper \
+    --setopt=terra.skip_if_unavailable=0 \
     install "${packages[@]}" xdg-desktop-portal-gtk
 after=$(snapshot)
 if [[ "$before" != "$after" ]]; then
@@ -86,6 +96,21 @@ if grep -Fq "$old" "$autologin"; then
     echo "Original default session was not replaced." >&2; exit 1
 fi
 bash -n "$autologin"
+
+# The actual factory default used by SteamOS Manager is also configured in
+# Bazzite's vendor platform.toml. Preserve all other manager settings.
+platform=/usr/share/steamos-manager/platform.toml
+python3 - "$platform" "$fallback" <<'PYCONF'
+import pathlib, re, sys, tomllib
+p = pathlib.Path(sys.argv[1])
+old = sys.argv[2]
+s = p.read_text()
+assert tomllib.loads(s)["session"]["desktop"] == old, "Unexpected SteamOS Manager desktop default"
+pat = r'^desktop\s*=\s*"' + re.escape(old) + r'"\s*$'
+s, count = re.subn(pat, 'desktop = "tessel.desktop"\n', s, flags=re.M)
+assert count == 1 and tomllib.loads(s)["session"]["desktop"] == "tessel.desktop"
+p.write_text(s)
+PYCONF
 # Any persistent system configuration in /etc from a rebase can override
 # vendor defaults. The user service sets SteamOS Manager's actual desktop
 # selection behind the DBus API on each session-manager start.
@@ -104,4 +129,54 @@ test -L /usr/lib/systemd/user/steamos-manager.service.wants/bazzite-tessel-defau
 # First experiment retains KDE or GNOME as fallback. Do not remove shared GTK,
 # portal, authentication or desktop components until switching has been tested.
 rpm -q tessel-meta tessel-session-startup tessel-wc xdg-desktop-portal-tessel
+# Packages may create system accounts in /etc during their RPM scriptlets.
+# Carry only new accounts into /usr/lib/{passwd,group}, preserving every
+# pre-existing /etc entry. This follows Bazzite's nss-altfiles arrangement.
+python3 - "$accounts_before" <<'PYACCOUNTS'
+import pathlib, sys
+before_dir = pathlib.Path(sys.argv[1])
+for file, shadow in (("passwd", "shadow"), ("group", "gshadow")):
+    before = (before_dir / file).read_text().splitlines()
+    etc = pathlib.Path("/etc") / file
+    lib = pathlib.Path("/usr/lib") / file
+    after = etc.read_text().splitlines()
+    prior_names = {line.split(":", 1)[0] for line in before}
+    assert all(line in after for line in before), f"Existing /etc/{file} entries changed"
+    new = [line for line in after if line.split(":", 1)[0] not in prior_names]
+    if not new:
+        continue
+    original = lib.read_text().splitlines() if lib.exists() else []
+    vendor = {line.split(":", 1)[0]: line for line in original}
+    for line in new:
+        name = line.split(":", 1)[0]
+        assert name not in vendor or vendor[name] == line, f"Conflicting vendor account: {name}"
+        if name not in vendor:
+            original.append(line)
+    lib.write_text("\n".join(original) + "\n")
+    etc.write_text("\n".join(before) + "\n")
+    shadow_path = pathlib.Path("/etc") / shadow
+    if shadow_path.exists():
+        names = {line.split(":", 1)[0] for line in new}
+        lines = [line for line in shadow_path.read_text().splitlines() if line.split(":", 1)[0] not in names]
+        shadow_path.write_text("\n".join(lines) + "\n")
+PYACCOUNTS
+
 dnf5 clean all
+rm -f /var/log/dnf5.log
+# Match Bazzite's cleanup.sh: the rpm-ostree base database must represent
+# the newly composed image, not the upstream base before installing Tessel.
+# Link the RPM database only after the last package transaction.
+base_db=/usr/lib/sysimage/rpm-ostree-base-db
+test -d "$base_db"
+test -f /usr/share/rpm/rpmdb.sqlite
+for file in rpmdb.sqlite rpmdb.sqlite-shm rpmdb.sqlite-wal; do
+    target="/usr/share/rpm/$file"
+    link="$base_db/$file"
+    if [[ -f "$target" ]]; then
+        [[ "$target" -ef "$link" ]] || ln -f "$target" "$link"
+    elif [[ -e "$link" || -L "$link" ]]; then
+        rm -f "$link"
+    fi
+done
+test /usr/share/rpm/rpmdb.sqlite -ef "$base_db/rpmdb.sqlite"
+rm -rf /usr/lib/sysimage/libdnf5/*
