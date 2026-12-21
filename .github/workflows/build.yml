@@ -31,6 +31,11 @@ on:
         type: string
         required: true
 
+      rpm_reuse_run_id:
+        description: "Optional prior run ID with a successful RPM compile (image-only retry; uses that exact Tessel source)"
+        required: false
+        type: string
+
 # Build on integration-code changes and manual dispatch only. No scheduled upstream updates.
 permissions:
   contents: read
@@ -94,13 +99,86 @@ jobs:
           retention-days: 7
 
   rpms:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Select verified previous RPM build (optional)
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.rpm_reuse_run_id || '' }}
+        run: |
+          set -euo pipefail
+          run_id="$REQUESTED_RUN"
+          # Explicit opt-in for integration-only pushes; ordinary pushes build fresh.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            run_id=$(jq -r '.head_commit.message // ""' "$GITHUB_EVENT_PATH" |
+              sed -nE 's/^RPM-Reuse-Run:[[:space:]]+([0-9]+)[[:space:]]*$/\1/p')
+          fi
+          if [[ -z "$run_id" ]]; then
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$run_id" =~ ^[0-9]+$ && "$run_id" != "$GITHUB_RUN_ID" ]]
+          # Only reuse successful RPM compilation from this repository's own
+          # main-branch workflow. Failed image jobs are expected for retries.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and
+            .repository.full_name == $repo and
+            .head_branch == "main" and .path == ".github/workflows/build.yml" and
+            .status == "completed" and (.event == "push" or .event == "workflow_dispatch")
+          ' <<<"$run" >/dev/null
+          head=$(jq -er '.head_sha' <<<"$run")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .name == "rpms" and .conclusion == "success" and
+              any(.steps[]; .name == "Build Tessel RPMs from upstream in Fedora 45" and .conclusion == "success"))' >/dev/null
+          previous_script=$(gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-rpms.sh?ref=$head" --jq .sha)
+          [[ "$previous_script" == "$(git hash-object scripts/build-rpms.sh)" ]] || {
+            echo "RPM builder changed; run a fresh compile instead." >&2; exit 1;
+          }
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$head" --jq .content |
+            base64 -d > "$RUNNER_TEMP/previous-build.yml"
+          grep -Fx "  FEDORA_VERSION: \"$FEDORA_VERSION\"" "$RUNNER_TEMP/previous-build.yml"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: Download previously compiled RPMs
+        if: steps.reuse.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: tessel-f45-rpms
+          path: output/flat
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.reuse.outputs.run_id }}
+      - name: Download prior Tessel source commit
+        if: steps.reuse.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: tessel-source-commit
+          path: output
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.reuse.outputs.run_id }}
+      - name: Validate reused RPM artifact and record provenance
+        if: steps.reuse.outputs.run_id != ''
+        env:
+          RUN_ID: ${{ steps.reuse.outputs.run_id }}
+          TESSEL_REF: ${{ inputs.tessel_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          commit=$(cat output/tessel-commit.txt)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TESSEL_REF" == main || "$TESSEL_REF" == "$commit" ]] || {
+            echo "RPM retry uses the prior source commit; select main or specify $commit." >&2; exit 1;
+          }
+          (cd output/flat; sha256sum --strict -c SHA256SUMS)
+          printf 'Reused RPMs from run %s, Tessel source %s.\n' "$RUN_ID" "$commit" >> "$GITHUB_STEP_SUMMARY"
       - name: Make room on disposable runner
+        if: steps.reuse.outputs.run_id == ''
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
@@ -109,10 +187,12 @@ jobs:
           bash -n scripts/build-rpms.sh
           bash -n scripts/install-tessel.sh
       - name: Install Podman
+        if: steps.reuse.outputs.run_id == ''
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
       - name: Build Tessel RPMs from upstream in Fedora 45
+        if: steps.reuse.outputs.run_id == ''
         env:
           TESSEL_REF: ${{ inputs.tessel_ref || 'main' }}
         run: |
@@ -125,10 +205,11 @@ jobs:
             -v "$PWD/output:/out" \
             registry.fedoraproject.org/fedora:45 /bin/bash /build-rpms.sh
       - name: Fix artifact ownership
-        if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" output
+        if: always() && steps.reuse.outputs.run_id == ''
+        run: |
+          if [[ -d output ]]; then sudo chown -R "$(id -u):$(id -g)" output; fi
       - name: Upload RPM build logs
-        if: always()
+        if: always() && steps.reuse.outputs.run_id == ''
         uses: actions/upload-artifact@v4
         with:
           name: tessel-rpm-logs
@@ -259,7 +340,7 @@ jobs:
               (has("ostree.final-diffid") | not) and
               (has("ostree.commit") | not) and
               (has("rpmostree.inputhash") | not)'
-          sudo podman run --rm --entrypoint /usr/bin/bootc \
+          sudo podman run --rm --tmpfs /run --network none --entrypoint /usr/bin/bootc \
             localhost/bazzite-tessel:experimental container lint
           sudo podman run --rm --entrypoint /usr/bin/rpm \
             localhost/bazzite-tessel:experimental -q tessel-meta tessel-wc sddm steam
