@@ -20,6 +20,10 @@ First fully successful integration run: [GitHub Actions build #8](https://github
 
 The fixture checks are committed in [tests/test_integration.py](../tests/test_integration.py). To reproduce them on Linux from the repository root, run `python3 -m unittest discover -s tests -v`. They use temporary directories and mock commands, not the host's RPM database or graphical session.
 
+## Interim background-effect fixes
+
+The reviewed shell/core downstream patch split, exact source pins, fail-closed identity checks, and CI reuse rules are documented in [BACKGROUND-EFFECTS.md](BACKGROUND-EFFECTS.md). These patches are interim and must be removed after the integration source pins contain the upstream fixes.
+
 ## Fedora 45 compositor compatibility
 
 [Run #5, RPM job](https://github.com/andy10115/bazzite-tessel/actions/runs/50726931440/job/156531899260) failed compiling the private wlroots subproject of `tessel-wc` (source commit `7ecba050246f1b003aa2cfaf1f27ddbbfabeb5e3`). Fedora 45 resolved libinput-devel 1.33.1. Its new `LIBINPUT_SWITCH_CAMERA_LENS_COVER` enum was absent from wlroots' `switch_type_from_libinput` switch, causing GCC's `-Werror=switch`.
@@ -32,7 +36,7 @@ Local validation applied the patch to the exact failed source and compiled its s
 
 Both image failures in run #6 were caused by `ostree container commit` returning "Not in an ostree-based container environment" **after** successful installation and integration checks. The current [Bazzite Containerfile](https://github.com/ublue-os/bazzite/blob/main/Containerfile) uses `RUN --mount=type=tmpfs,target=/run --network=none bootc container lint` instead. The derivative now follows that same pattern and retains final image lint and registry signing checks.
 
-An optional manual `rpm_reuse_run_id` input (or explicit `RPM-Reuse-Run: <run ID>` commit trailer on a main-branch integration push) reuses the earlier successful RPM and source-commit artifacts. It checks same-repository main-branch workflow provenance, successful compilation, matching Fedora version and exact builder-script blob, then checks the RPM SHA256 manifest. An expired artifact or changed builder fails the retry; leave the input/trailer absent to build fresh. Run #7 successfully reused run #6's artifacts, verified all checksums, and re-uploaded the exact RPM set without recompiling. Other normal builds fetch and compile the requested upstream ref as before. The retry validation was also exercised locally with a mocked GitHub API and a deliberately corrupted RPM fixture.
+An optional manual `rpm_reuse_run_id` input (or explicit `RPM-Reuse-Run: <run ID>` commit trailer on a main-branch integration push) reuses the earlier successful RPM and source-commit artifacts. It checks same-repository main-branch workflow provenance, successful compilation, matching Fedora version, exact builder-script blob and downstream patch manifest, then checks the RPM SHA256 manifest. An expired artifact or changed builder fails the retry; leave the input/trailer absent to build fresh. Run #7 successfully reused run #6's artifacts, verified all checksums, and re-uploaded the exact RPM set without recompiling. Other normal builds fetch and compile the requested upstream ref as before. The retry validation was also exercised locally with a mocked GitHub API and a deliberately corrupted RPM fixture.
 
 ## Image validation passed; registry login fix
 

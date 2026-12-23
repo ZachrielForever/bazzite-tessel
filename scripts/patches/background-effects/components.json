@@ -1,0 +1,14 @@
+{
+  "components": {
+    "shell": {
+      "spec": "tessel-shell.spec",
+      "commit": "ff8461d3465668b45a608650307620874cb03728",
+      "patches": [
+        "core-graphics-override.patch",
+        "shell-background-effect-startup.patch"
+      ],
+      "validated": "validated-shell.sha256",
+      "release_suffix": ".bazzite1"
+    }
+  }
+}
