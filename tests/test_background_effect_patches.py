@@ -39,12 +39,22 @@ EXPECTED_PATCH_FILES = {
         "components/shell/tests/run_headless_switcher.sh",
         "components/shell/tests/switcher_ui.rs",
     },
+    "dock-background-effect-startup.patch": {
+        "components/dock/src/app.rs",
+        "components/dock/tests/e_headless.rs",
+    },
 }
 EXPECTED_COMPONENT_PATHS = {
     "shell": {
         "components/shell/src/app.rs",
         "components/shell/tests/run_headless_switcher.sh",
         "components/shell/tests/switcher_ui.rs",
+        "crates/core/src/lib.rs",
+        "crates/core/src/startup.rs",
+    },
+    "dock": {
+        "components/dock/src/app.rs",
+        "components/dock/tests/e_headless.rs",
         "crates/core/src/lib.rs",
         "crates/core/src/startup.rs",
     },
@@ -371,29 +381,45 @@ class SourceApplicabilityTests(unittest.TestCase):
                 for relative, expected_hash in validated_entries.items():
                     self.assertEqual(sha256(after / relative), expected_hash, relative)
 
-    def test_incomplete_or_mismatched_patch_fails_closed(self):
-        entry = CONFIG["shell"]
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "source"
-            export_source(self.source_repo, entry["commit"], root)
-            core = PATCH_DIR / "core-graphics-override.patch"
-            result = run(["git", "apply", str(core)], cwd=root)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            result = run(
-                ["sha256sum", "--strict", "-c", str(PATCH_DIR / entry["validated"])],
-                cwd=root,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            app = root / "components/shell/src/app.rs"
-            original = app.read_text()
-            needle = "pub fn run(argv: Vec<String>) -> i32 {"
-            self.assertIn(needle, original)
-            app.write_text(original.replace(needle, "pub fn run_changed(argv: Vec<String>) -> i32 {", 1))
-            result = run(
-                ["git", "apply", "--check", str(PATCH_DIR / "shell-background-effect-startup.patch")],
-                cwd=root,
-            )
-            self.assertNotEqual(result.returncode, 0)
+    def test_incomplete_identity_fails_for_each_component(self):
+        for component, entry in CONFIG.items():
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "source"
+                export_source(self.source_repo, entry["commit"], root)
+                core = PATCH_DIR / "core-graphics-override.patch"
+                result = run(["git", "apply", str(core)], cwd=root)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = run(
+                    ["sha256sum", "--strict", "-c", str(PATCH_DIR / entry["validated"])],
+                    cwd=root,
+                )
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_component_context_mismatch_fails_closed(self):
+        cases = {
+            "shell": (
+                "components/shell/src/app.rs",
+                "pub fn run(argv: Vec<String>) -> i32 {",
+                "pub fn run_changed(argv: Vec<String>) -> i32 {",
+                "shell-background-effect-startup.patch",
+            ),
+            "dock": (
+                "components/dock/src/app.rs",
+                "pub fn main() -> i32 {",
+                "pub fn main_changed() -> i32 {",
+                "dock-background-effect-startup.patch",
+            ),
+        }
+        for component, (relative, needle, replacement, patch) in cases.items():
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "source"
+                export_source(self.source_repo, CONFIG[component]["commit"], root)
+                app = root / relative
+                original = app.read_text()
+                self.assertIn(needle, original)
+                app.write_text(original.replace(needle, replacement, 1))
+                result = run(["git", "apply", "--check", str(PATCH_DIR / patch)], cwd=root)
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

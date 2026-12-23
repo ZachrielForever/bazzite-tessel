@@ -1,0 +1,155 @@
+diff --git a/components/dock/src/app.rs b/components/dock/src/app.rs
+index f8881fa8..4a3a5b93 100644
+--- a/components/dock/src/app.rs
++++ b/components/dock/src/app.rs
+@@ -1374,6 +1374,10 @@ impl SettingsApp for AppRef {
+ pub const EXIT_QUIT_REQUESTED: i32 = 75;
+ 
+ pub fn main() -> i32 {
++    // GTK 4.24 binds the background-effect manager while opening the display.
++    // Keep its competing client disabled only during initialization; the
++    // dock's own blur client needs sole ownership of its panel surfaces.
++    let graphics = Rc::new(RefCell::new(tessel_core::startup::GraphicsOverride::new()));
+     tessel_core::i18n::initialize();
+     let argv: Vec<String> = std::env::args().collect();
+     glib::set_prgname(Some("tessel-dock"));
+@@ -1387,7 +1391,13 @@ pub fn main() -> i32 {
+     let application = gtk::Application::new(Some(APPLICATION_ID), flags);
+     let app = App::new(&application);
+     let weak = Rc::downgrade(&app);
+-    application.connect_startup(move |_| if let Some(app) = weak.upgrade() { app.startup() });
++    let startup_graphics = graphics.clone();
++    application.connect_startup(move |_| {
++        // GtkApplication's class handler has sampled the disable list before
++        // this callback. Restore before startup creates surfaces or children.
++        startup_graphics.borrow_mut().restore();
++        if let Some(app) = weak.upgrade() { app.startup() }
++    });
+     let weak = Rc::downgrade(&app);
+     application.connect_command_line(move |_, command_line| {
+         let status = weak.upgrade().map(|app| app.command_line(command_line)).unwrap_or(1);
+@@ -1396,6 +1406,8 @@ pub fn main() -> i32 {
+     let weak = Rc::downgrade(&app);
+     application.connect_shutdown(move |_| if let Some(app) = weak.upgrade() { app.shutdown() });
+     let status = application.run_with_args(&argv);
++    // Launcher-only invocations may never emit startup.
++    graphics.borrow_mut().restore();
+     let quit_requested = app.quit_requested.get();
+     drop(app);
+     if quit_requested { EXIT_QUIT_REQUESTED } else { i32::from(status.get()) }
+diff --git a/components/dock/tests/e_headless.rs b/components/dock/tests/e_headless.rs
+index 678909f6..1fa36f63 100644
+--- a/components/dock/tests/e_headless.rs
++++ b/components/dock/tests/e_headless.rs
+@@ -85,7 +85,7 @@ fn dock_bin() -> &'static Path {
+             std::fs::copy(BIN, &dock).unwrap();
+         }
+         let mut fakes: Vec<(&str, &str)> = FAKE_PROGRAMS.iter().map(|name| (*name, "#!/bin/sh\nexit 1\n")).collect();
+-        fakes.push(("tessel-shell-cli", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/activities.log\"\n"));
++        fakes.push(("tessel-shell-cli", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/activities.log\"\nprintf '%s' \"${GDK_WAYLAND_DISABLE-<unset>}\" > \"$HOME/activities.env\"\n"));
+         for (name, script) in fakes {
+             std::fs::write(dir.join(name), script).unwrap();
+             std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+@@ -138,6 +138,12 @@ impl Dock {
+ 
+     /// `setup` sees the fake HOME before the dock starts.
+     fn start_with(name: &str, config: Value, setup: impl FnOnce(&Path)) -> Result<Dock, String> {
++        Self::start_with_command(name, config, setup, |_| {})
++    }
++
++    /// `configure` can set process-level diagnostics without changing other tests.
++    fn start_with_command(name: &str, config: Value, setup: impl FnOnce(&Path),
++                          configure: impl FnOnce(&mut Command)) -> Result<Dock, String> {
+         let home = home(name, &config);
+         setup(&home);
+         let socket_path = root().join(format!("notify-{name}"));
+@@ -146,6 +152,7 @@ impl Dock {
+         socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+         let t0 = Instant::now();
+         let mut command = command(&home);
++        configure(&mut command);
+         // Desktop settings written by `setup`, else the memory backend's defaults.
+         if home.join(".config/glib-2.0/settings/keyfile").exists() {
+             command.env("GSETTINGS_BACKEND", "keyfile");
+@@ -183,6 +190,10 @@ impl Dock {
+         std::fs::read_to_string(self.home.join("activities.log")).unwrap_or_default()
+     }
+ 
++    fn activities_env(&self) -> String {
++        std::fs::read_to_string(self.home.join("activities.env")).unwrap_or_default()
++    }
++
+     fn stop(mut self) -> Result<i32, String> {
+         unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+         let end = Instant::now() + Duration::from_secs(10);
+@@ -329,6 +340,62 @@ fn launcher_options_never_start_a_dock_and_singleton_health_shutdown() -> Result
+     Ok(())
+ }
+ 
++fn background_effect_wire(log: &str) -> (usize, std::collections::BTreeMap<String, usize>) {
++    let binds = log.lines().filter(|line| {
++        (line.contains("wl_registry#") || line.contains("wl_registry@"))
++            && line.contains("bind(") && line.contains("\"ext_background_effect_manager_v1\"")
++    }).count();
++    let surface_re = regex::Regex::new(r"wl_surface[#@]([0-9]+)").expect("surface regex");
++    let mut requests: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
++    for line in log.lines().filter(|line| {
++        line.contains("get_background_effect") && line.contains("ext_background_effect_manager_v1")
++    }) {
++        for capture in surface_re.captures_iter(line) {
++            *requests.entry(capture[1].to_string()).or_default() += 1;
++        }
++    }
++    (binds, requests)
++}
++
++fn frosted_startup_has_single_background_effect_owner() -> Result<(), String> {
++    const ORIGINAL: &str = "dock-test-original";
++    let mut config = layout_dock(include_str!("../../settings/desktop/layouts/tessel.layout"), "tessel");
++    config["hot_corners"] = serde_json::json!({"HEADLESS-1": ["top_left"]});
++    config["hot_corner_delay_ms"] = serde_json::json!(100);
++    let dock = Dock::start_with_command("frosted-startup", config, |_| {}, |command| {
++        command.env("WAYLAND_DEBUG", "1").env("GDK_WAYLAND_DISABLE", ORIGINAL);
++    })?;
++    let check = dock.check()?;
++    ensure!(check["ready"] == true && check["docks"] == 2 && check["background"]["frosted"] == true,
++            "frosted dock did not start on both outputs: {check}");
++
++    // Check ownership before menus or hot corners can destroy and recreate
++    // surfaces, so numeric Wayland ID reuse cannot confuse this comparison.
++    let log = dock.log();
++    let (binds, requests) = background_effect_wire(&log);
++    ensure!(binds == 1, "expected one effect-manager bind, got {binds}; requests {requests:?}");
++    ensure!(requests.len() >= 2, "expected background-effect requests for both panels: {requests:?}");
++    for (surface, count) in &requests {
++        ensure!(*count == 1, "wl_surface#{surface} had {count} background-effect owners");
++    }
++    let lower = log.to_lowercase();
++    for signature in ["protocol error", "background_effect_exists", "already has a background effect",
++                      "error 71", "lost connection", "panicked"] {
++        ensure!(!lower.contains(signature), "dock log contains {signature:?}");
++    }
++
++    // A child launched after startup must see the caller's exact original value,
++    // not the temporary GTK initialization override.
++    pointer(H1 + 400, 400);
++    settle(0.3);
++    pointer(H1, 0);
++    ensure!(wait_for(3.0, || !dock.activities_env().is_empty()), "activities child did not run");
++    ensure!(dock.activities_env() == ORIGINAL,
++            "child environment was not restored: {:?}", dock.activities_env());
++    dock.stop()?;
++    Ok(())
++}
++
+ fn every_edge_reserves_bar_plus_gap_unless_it_hides() -> Result<(), String> {
+     for edge in ["top", "bottom", "left", "right"] {
+         let dock = Dock::start(&format!("edge-{edge}"), serde_json::json!({
+@@ -1847,6 +1914,7 @@ fn main() {
+     let tests: Vec<(&str, fn() -> Result<(), String>)> = vec![
+         ("output_layout", output_layout),
+         ("launcher_options_never_start_a_dock_and_singleton_health_shutdown", launcher_options_never_start_a_dock_and_singleton_health_shutdown),
++        ("frosted_startup_has_single_background_effect_owner", frosted_startup_has_single_background_effect_owner),
+         ("every_edge_reserves_bar_plus_gap_unless_it_hides", every_edge_reserves_bar_plus_gap_unless_it_hides),
+         ("mac_layout_maximized_window_stops_at_the_app_dock", mac_layout_maximized_window_stops_at_the_app_dock),
+         ("bar_clones_reserve_only_their_own_output", bar_clones_reserve_only_their_own_output),

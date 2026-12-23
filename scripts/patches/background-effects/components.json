@@ -9,6 +9,16 @@
       ],
       "validated": "validated-shell.sha256",
       "release_suffix": ".bazzite1"
+    },
+    "dock": {
+      "spec": "tessel-dock.spec",
+      "commit": "972d61e327d5835ec568eb7b93fb1836a1c5cea1",
+      "patches": [
+        "core-graphics-override.patch",
+        "dock-background-effect-startup.patch"
+      ],
+      "validated": "validated-dock.sha256",
+      "release_suffix": ".bazzite1"
     }
   }
 }

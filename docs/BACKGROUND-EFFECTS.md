@@ -25,6 +25,18 @@ The optional upstream `crates/README.md` hunks are not applied to the older sour
 
 The dock fix is intentionally not part of commit 1. It depends on the shared core patch and is split into the following commit.
 
+## Scope of commit 2: dock
+
+Upstream provenance:
+
+- Local source commit: `003df99277a5a911a00096d9ef81c85c37d73563` (`Fix dock GTK background-effect ownership`)
+- Complete reviewed diff SHA256: `b3c2662722f326a43c38675310bc6bf9356b884cd0a6f81e31238cd4484549e1`
+- The commit remains local to the upstream source worktree; the downstream tests do not resolve or require that object.
+
+The downstream build applies the shared `core-graphics-override.patch` and then `dock-background-effect-startup.patch` to the exact `tessel-dock` source pin `972d61e327d5835ec568eb7b93fb1836a1c5cea1`.
+
+`dock-background-effect-startup.patch` has SHA256 `4d386791e5ef1e078334e9c17196b42293f483d5eaf28c4fa0716ffee954eb46` and changes `components/dock/src/app.rs` plus `components/dock/tests/e_headless.rs`. Together with the two core files, `validated-dock.sha256` pins four post-patch identities. The optional upstream README hunk is omitted for the same older-pin context reason as in commit 1; no production or test code is omitted.
+
 ## Spec and source revisions are different
 
 The RPM specs come from `TESSEL_REF` (normally `main`), while each spec downloads an older exact per-component source archive. The patch helper reads the spec from `TESSEL_REF`, verifies its expected component pin, and the RPM then applies the patches to that pinned source archive.
@@ -40,7 +52,7 @@ Before compilation, the build must satisfy all of these checks:
 - The patch directory and complete manifest verify successfully.
 - The component spec has the exact expected source commit.
 - Every configured patch applies in order with RPM's `-p1` handling.
-- Every changed production/test file matches `validated-shell.sha256` at the start of `%build`.
+- Every changed production/test file matches the component's `validated-shell.sha256` or `validated-dock.sha256` at the start of `%build`.
 - The spec receives the downstream `.bazzite1` release suffix.
 - Every `components.json` entry is processed by the build loop and produces an RPM whose release has the configured suffix; a missing component or suffix fails the post-build check.
 
@@ -71,7 +83,9 @@ bash -n scripts/install-tessel.sh
 
 The source-export tests model the real spec/source split, dry-run every patch with GNU `patch -p1`, apply it with `git apply`, check changed-file scope, compare every patched file with its committed manifest-pinned identity, and exercise corrupted-input, changed-pin, duplicate-layout, incomplete-patch, and context-mismatch failures. Initial provenance was compared byte-for-byte with the documented upstream revisions during patch preparation. CI deliberately uses the committed hashes instead of resolving PR-head or local-only objects that a plain upstream clone may not contain.
 
-Commit 1 result: **14 tests passed in a disposable Fedora 45 container**, including both exact-pin source tests, GNU patch dry-runs, and mocked post-build component/suffix failure cases. The same 14 tests passed against a main-only bundle clone with PR head `ad4980eb…` and local dock commit `003df992…` confirmed absent, proving the suite does not depend on unpushed objects. A disposable RPM build and validation of the resulting binary in a disposable VM are still required before any push or PR.
+Commit 1 result: **14 tests passed in a disposable Fedora 45 container**, including the shell source tests, GNU patch dry-runs, and mocked post-build component/suffix failure cases.
+
+Commit 2 result: **15 tests passed in a disposable Fedora 45 container**, covering both shell and dock source pins, per-component incomplete-identity failures, GNU patch dry-runs, and mocked post-build checks for both RPMs. The suite also passed against a main-only bundle clone with PR head `ad4980eb…` and local dock commit `003df992…` confirmed absent, proving it does not depend on unpushed objects. A disposable RPM build and validation of the resulting binaries in a disposable VM are still required before any push or PR.
 
 ## Removal
 

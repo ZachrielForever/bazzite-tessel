@@ -22,7 +22,7 @@ The fixture checks are committed in [tests/test_integration.py](../tests/test_in
 
 ## Interim background-effect fixes
 
-The reviewed shell/core downstream patch split, exact source pins, fail-closed identity checks, and CI reuse rules are documented in [BACKGROUND-EFFECTS.md](BACKGROUND-EFFECTS.md). These patches are interim and must be removed after the integration source pins contain the upstream fixes.
+The reviewed shell/core and dock downstream patch split, exact source pins, fail-closed identity checks, and CI reuse rules are documented in [BACKGROUND-EFFECTS.md](BACKGROUND-EFFECTS.md). These patches are interim and must be removed after the integration source pins contain the upstream fixes.
 
 ## Fedora 45 compositor compatibility
 
