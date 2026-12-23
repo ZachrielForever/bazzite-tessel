@@ -30,12 +30,12 @@ The dock fix is intentionally not part of commit 1. It depends on the shared cor
 Upstream provenance:
 
 - Local source commit: `003df99277a5a911a00096d9ef81c85c37d73563` (`Fix dock GTK background-effect ownership`)
-- Complete reviewed diff SHA256: `b3c2662722f326a43c38675310bc6bf9356b884cd0a6f81e31238cd4484549e1`
+- Complete reviewed diff SHA256: `50d32fec34eb98c2c61627ab5b1a9ab656a4fafffee955a43da18660c3ae816f`
 - The commit remains local to the upstream source worktree; the downstream tests do not resolve or require that object.
 
 The downstream build applies the shared `core-graphics-override.patch` and then `dock-background-effect-startup.patch` to the exact `tessel-dock` source pin `972d61e327d5835ec568eb7b93fb1836a1c5cea1`.
 
-`dock-background-effect-startup.patch` has SHA256 `4d386791e5ef1e078334e9c17196b42293f483d5eaf28c4fa0716ffee954eb46` and changes `components/dock/src/app.rs` plus `components/dock/tests/e_headless.rs`. Together with the two core files, `validated-dock.sha256` pins four post-patch identities. The optional upstream README hunk is omitted for the same older-pin context reason as in commit 1; no production or test code is omitted.
+`dock-background-effect-startup.patch` has SHA256 `ec14425e974f772fe95de5bd0f4b874d04ec0848c465f643d855509d98255f81` and changes `components/dock/src/app.rs` plus `components/dock/tests/e_headless.rs`. Together with the two core files, `validated-dock.sha256` pins four post-patch identities. The optional upstream README hunk is omitted for the same older-pin context reason as in commit 1; no production or test code is omitted.
 
 ## Spec and source revisions are different
 

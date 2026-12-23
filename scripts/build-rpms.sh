@@ -91,7 +91,7 @@ rm -f "$wc_source"
 # identities are configured in the read-only patch manifest. Any mismatch is
 # fatal; an unpatched fallback must never be published as a fixed build.
 patch_component_output=$(
-  python3 - "$TESSEL_PATCH_DIR/components.json" <<'PY'
+    python3 - "$TESSEL_PATCH_DIR/components.json" <<'PY'
 import json
 import re
 import sys
@@ -107,8 +107,8 @@ for name in sorted(components):
 PY
 )
 [[ -n "$patch_component_output" ]] || {
-  echo "No downstream patch components configured" >&2
-  exit 1
+    echo "No downstream patch components configured" >&2
+    exit 1
 }
 mapfile -t patch_components <<<"$patch_component_output"
 for component in "${patch_components[@]}"; do

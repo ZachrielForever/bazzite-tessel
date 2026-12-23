@@ -38,7 +38,7 @@ index f8881fa8..4a3a5b93 100644
      drop(app);
      if quit_requested { EXIT_QUIT_REQUESTED } else { i32::from(status.get()) }
 diff --git a/components/dock/tests/e_headless.rs b/components/dock/tests/e_headless.rs
-index 678909f6..1fa36f63 100644
+index 678909f6..66d7606f 100644
 --- a/components/dock/tests/e_headless.rs
 +++ b/components/dock/tests/e_headless.rs
 @@ -85,7 +85,7 @@ fn dock_bin() -> &'static Path {
@@ -82,7 +82,7 @@ index 678909f6..1fa36f63 100644
      fn stop(mut self) -> Result<i32, String> {
          unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
          let end = Instant::now() + Duration::from_secs(10);
-@@ -329,6 +340,62 @@ fn launcher_options_never_start_a_dock_and_singleton_health_shutdown() -> Result
+@@ -329,6 +340,60 @@ fn launcher_options_never_start_a_dock_and_singleton_health_shutdown() -> Result
      Ok(())
  }
  
@@ -114,7 +114,6 @@ index 678909f6..1fa36f63 100644
 +    let check = dock.check()?;
 +    ensure!(check["ready"] == true && check["docks"] == 2 && check["background"]["frosted"] == true,
 +            "frosted dock did not start on both outputs: {check}");
-+
 +    // Check ownership before menus or hot corners can destroy and recreate
 +    // surfaces, so numeric Wayland ID reuse cannot confuse this comparison.
 +    let log = dock.log();
@@ -126,10 +125,9 @@ index 678909f6..1fa36f63 100644
 +    }
 +    let lower = log.to_lowercase();
 +    for signature in ["protocol error", "background_effect_exists", "already has a background effect",
-+                      "error 71", "lost connection", "panicked"] {
++        "error 71", "lost connection", "panicked"] {
 +        ensure!(!lower.contains(signature), "dock log contains {signature:?}");
 +    }
-+
 +    // A child launched after startup must see the caller's exact original value,
 +    // not the temporary GTK initialization override.
 +    pointer(H1 + 400, 400);
@@ -145,7 +143,7 @@ index 678909f6..1fa36f63 100644
  fn every_edge_reserves_bar_plus_gap_unless_it_hides() -> Result<(), String> {
      for edge in ["top", "bottom", "left", "right"] {
          let dock = Dock::start(&format!("edge-{edge}"), serde_json::json!({
-@@ -1847,6 +1914,7 @@ fn main() {
+@@ -1847,6 +1912,7 @@ fn main() {
      let tests: Vec<(&str, fn() -> Result<(), String>)> = vec![
          ("output_layout", output_layout),
          ("launcher_options_never_start_a_dock_and_singleton_health_shutdown", launcher_options_never_start_a_dock_and_singleton_health_shutdown),
