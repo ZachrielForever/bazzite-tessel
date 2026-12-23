@@ -97,6 +97,45 @@ if grep -Fq "$old" "$autologin"; then
 fi
 bash -n "$autologin"
 
+# Bazzite's first-user setup and legacy Steam compatibility helper also
+# hardcode the base desktop. They can override Tessel after the vendor default
+# is applied, during first boot or when Steam switches to Desktop Mode. Change
+# only the selected base's assignment and validate both files before writing
+# either one, so an upstream layout change fails the image build safely.
+user_setup=/usr/libexec/bazzite-user-setup
+session_select=/usr/libexec/os-session-select
+test -f "$user_setup"
+test -f "$session_select"
+python3 - "$user_setup" "$session_select" "$fallback" <<'PYSESSION'
+import pathlib
+import sys
+
+fallback = sys.argv[3]
+updates = []
+for filename, variable in (
+    (sys.argv[1], "DEFAULT_DESKTOP_SESSION"),
+    (sys.argv[2], "desktop_session"),
+):
+    path = pathlib.Path(filename)
+    text = path.read_text()
+    old = f'{variable}="{fallback}"'
+    new = f'{variable}="tessel.desktop"'
+    assert text.count(old) == 1, f"Unexpected {variable} assignment in {path}"
+    updates.append((path, text.replace(old, new, 1)))
+for path, text in updates:
+    path.write_text(text)
+PYSESSION
+for helper in "$user_setup" "$session_select"; do
+    bash -n "$helper"
+done
+grep -Fq 'DEFAULT_DESKTOP_SESSION="tessel.desktop"' "$user_setup"
+grep -Fq 'desktop_session="tessel.desktop"' "$session_select"
+if grep -Fq "DEFAULT_DESKTOP_SESSION=\"$fallback\"" "$user_setup" ||
+    grep -Fq "desktop_session=\"$fallback\"" "$session_select"; then
+    echo "Original desktop session is still selected in a Bazzite helper." >&2
+    exit 1
+fi
+
 # The actual factory default used by SteamOS Manager is also configured in
 # Bazzite's vendor platform.toml. Preserve all other manager settings.
 platform=/usr/share/steamos-manager/platform.toml

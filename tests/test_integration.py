@@ -39,6 +39,81 @@ class IntegrationFixtures(unittest.TestCase):
                 self.assertEqual(result["session"]["desktop"], "tessel.desktop")
                 self.assertEqual(result["scx"]["scx_service"], "scx_loader.service")
 
+    def test_bazzite_session_helpers_select_tessel(self):
+        for fallback, other in (("plasma.desktop", "gnome.desktop"), ("gnome.desktop", "plasma.desktop")):
+            with self.subTest(fallback=fallback), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                user_setup = root / "bazzite-user-setup"
+                session_select = root / "os-session-select"
+                user_setup.write_text(
+                    '#!/bin/bash\n'
+                    'if [[ "${BASE_IMAGE_NAME}" == "kinoite" ]]; then\n'
+                    '  DEFAULT_DESKTOP_SESSION="plasma.desktop"\n'
+                    'else\n'
+                    '  DEFAULT_DESKTOP_SESSION="gnome.desktop"\n'
+                    'fi\n'
+                    'steamosctl set-default-desktop-session "${DEFAULT_DESKTOP_SESSION}"\n'
+                )
+                session_select.write_text(
+                    '#!/bin/bash\n'
+                    'if [[ "$BASE_IMAGE_NAME" == "kinoite" ]]; then\n'
+                    '  desktop_session="plasma.desktop"\n'
+                    'else\n'
+                    '  desktop_session="gnome.desktop"\n'
+                    'fi\n'
+                    'steamosctl switch-to-desktop-mode "$desktop_session"\n'
+                )
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        embedded_python("PYSESSION"),
+                        str(user_setup),
+                        str(session_select),
+                        fallback,
+                    ],
+                    check=True,
+                )
+                for path, variable in (
+                    (user_setup, "DEFAULT_DESKTOP_SESSION"),
+                    (session_select, "desktop_session"),
+                ):
+                    text = path.read_text()
+                    self.assertIn(f'{variable}="tessel.desktop"', text)
+                    self.assertIn(f'{variable}="{other}"', text)
+                    self.assertNotIn(f'{variable}="{fallback}"', text)
+                    subprocess.run(["bash", "-n", str(path)], check=True)
+
+    def test_session_helper_patch_rejects_changed_layout_without_writes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            user_setup = root / "bazzite-user-setup"
+            session_select = root / "os-session-select"
+            original_user_setup = (
+                '#!/bin/bash\n'
+                'DEFAULT_DESKTOP_SESSION="plasma.desktop"\n'
+                'DEFAULT_DESKTOP_SESSION="gnome.desktop"\n'
+            )
+            original_session_select = '#!/bin/bash\ndesktop_session="gnome.desktop"\n'
+            user_setup.write_text(original_user_setup)
+            session_select.write_text(original_session_select)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    embedded_python("PYSESSION"),
+                    str(user_setup),
+                    str(session_select),
+                    "plasma.desktop",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unexpected desktop_session assignment", result.stderr)
+            self.assertEqual(user_setup.read_text(), original_user_setup)
+            self.assertEqual(session_select.read_text(), original_session_select)
+
     def test_vendor_account_relocation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
