@@ -5,11 +5,22 @@ trap 'echo "RPM build failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 export LC_ALL=C.UTF-8
 : "${FEDORA_VERSION:=45}"
 : "${TESSEL_REF:=main}"
+: "${TESSEL_PATCH_DIR:=/build-patches/background-effects}"
 : "${OUT:=/out}"
 : "${CARGO_BUILD_JOBS:=2}"
 export CARGO_BUILD_JOBS
 [[ "$(rpm -E '%fedora')" == "$FEDORA_VERSION" ]] || { echo "Wrong Fedora builder" >&2; exit 1; }
 mkdir -p "$OUT/rpms" "$OUT/logs" /work/{sources,rpmbuild,cargo-target}
+[[ -d "$TESSEL_PATCH_DIR" ]] || {
+    echo "Downstream patch directory is missing: $TESSEL_PATCH_DIR" >&2
+    exit 1
+}
+(
+    cd "$TESSEL_PATCH_DIR"
+    sha256sum --strict -c SHA256SUMS
+)
+cp "$TESSEL_PATCH_DIR/SHA256SUMS" "$OUT/patch-inputs.sha256"
+cp "$TESSEL_PATCH_DIR/components.json" "$OUT/patch-components.json"
 # Compilers and dependencies are deliberately absent from the finished OS.
 dnf5 -y install git curl tar gzip xz findutils python3 rpm-build rpmdevtools \
     redhat-rpm-config dnf5-plugins cargo rust gcc gcc-c++ make patch
@@ -76,10 +87,41 @@ else
 fi
 rm -f "$wc_source"
 
+# Carry only the reviewed downstream fixes whose exact source pins and patch
+# identities are configured in the read-only patch manifest. Any mismatch is
+# fatal; an unpatched fallback must never be published as a fixed build.
+patch_component_output=$(
+    python3 - "$TESSEL_PATCH_DIR/components.json" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as handle:
+    components = json.load(handle)["components"]
+if not isinstance(components, dict):
+    raise ValueError("components must be an object")
+for name in sorted(components):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        raise ValueError(f"unsafe component name: {name!r}")
+    print(name)
+PY
+)
+[[ -n "$patch_component_output" ]] || {
+    echo "No downstream patch components configured" >&2
+    exit 1
+}
+mapfile -t patch_components <<<"$patch_component_output"
+for component in "${patch_components[@]}"; do
+    component_spec="$specdir/tessel-$component/tessel-$component.spec"
+    test -f "$component_spec"
+    python3 "$TESSEL_PATCH_DIR/apply_patches.py" \
+      --patch-dir "$TESSEL_PATCH_DIR" --component "$component" "$component_spec"
+done
+
 # Use upstream specs and their exact per-component source commits and lockfiles.
 # A shared build root avoids compiling GTK bindings dozens of times. No Nobara
-# binary repo or copied .fc44 libraries; the targeted compatibility patch above
-# is the sole component-code change.
+# binary repo or copied .fc44 libraries. Downstream component changes are
+# explicit, manifest-verified, and fail closed on any source/patch mismatch.
 mapfile -t remaining_specs < <(find "$specdir" -mindepth 2 -maxdepth 2 -name '*.spec' ! -name 'tessel-meta.spec' ! -name 'tessel-wc.spec' | sort)
 # The private compositor builds first, so a changed graphics/input API fails fast.
 specs=("$wc" "${remaining_specs[@]}" "$meta")
@@ -155,6 +197,42 @@ find "$OUT/rpms" -type f -name '*.rpm' ! -name '*-debuginfo-*' ! -name '*-debugs
 shopt -s nullglob
 rpms=("$OUT"/flat/*.rpm)
 (( ${#rpms[@]} > 20 ))
+python3 - "$TESSEL_PATCH_DIR/components.json" "${rpms[@]}" <<'PY'
+import json
+import subprocess
+import sys
+
+with open(sys.argv[1]) as handle:
+    components = json.load(handle)["components"]
+expected = {
+    f"tessel-{component}": entry["release_suffix"]
+    for component, entry in components.items()
+}
+seen = set()
+for package in sys.argv[2:]:
+    result = subprocess.run(
+        ["rpm", "-qp", "--qf", "%{NAME} %{RELEASE}", package],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"Cannot query built RPM {package}: {result.stderr}")
+    name, release = result.stdout.strip().split(" ", 1)
+    if name not in expected:
+        continue
+    if not release.endswith(expected[name]):
+        raise SystemExit(
+            f"Downstream RPM release mismatch for {name}: {release} "
+            f"does not end with {expected[name]}"
+        )
+    seen.add(name)
+missing = sorted(set(expected) - seen)
+if missing:
+    raise SystemExit(f"Configured downstream components missing from RPM output: {missing}")
+for name in sorted(seen):
+    print(f"Verified downstream RPM release: {name}{expected[name]}")
+PY
 for package in "${rpms[@]}"; do
     release=$(rpm -qp --qf '%{RELEASE}' "$package")
     [[ "$release" == *".fc$FEDORA_VERSION"* ]] || { echo "Unexpected RPM release: $package ($release)" >&2; exit 1; }

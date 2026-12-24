@@ -1,0 +1,4 @@
+9164e307442ed0aa70bacffd8cbb49e743d9bc9dac05fc3b6ce37408c7e0dd52  components/dock/src/app.rs
+1c9e718e5f18dc92f1ff1fa11e468e20eb80fcec74723947a5da86093ea74cdd  components/dock/tests/e_headless.rs
+b174fcaddf14fa4f0d2dd49b359677ebe0ae7eff2a7c02a9a1d86b22613c2595  crates/core/src/lib.rs
+a8f7c2e106a20c181f6d977e1ddbd608795a1ed6a49ab44e43633d66d4149864  crates/core/src/startup.rs

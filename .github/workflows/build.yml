@@ -108,6 +108,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify downstream patch inputs
+        env:
+          TESSEL_SPEC_REF: ${{ inputs.tessel_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          (cd scripts/patches/background-effects && sha256sum --strict -c SHA256SUMS)
+          sudo apt-get update
+          sudo apt-get install -y patch
+          git clone --quiet https://github.com/GloriousEggroll/tessel-desktop.git "$RUNNER_TEMP/tessel-desktop"
+          TESSEL_SOURCE_REPO="$RUNNER_TEMP/tessel-desktop" \
+            python3 -m unittest discover -s tests -v
       - name: Select verified previous RPM build (optional)
         id: reuse
         env:
@@ -142,6 +153,12 @@ jobs:
           previous_script=$(gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-rpms.sh?ref=$head" --jq .sha)
           [[ "$previous_script" == "$(git hash-object scripts/build-rpms.sh)" ]] || {
             echo "RPM builder changed; run a fresh compile instead." >&2; exit 1;
+          }
+          if ! previous_manifest=$(gh api "repos/$GITHUB_REPOSITORY/contents/scripts/patches/background-effects/SHA256SUMS?ref=$head" --jq .sha 2>/dev/null); then
+            echo "Prior RPM run has no verified patch manifest; run a fresh compile instead." >&2; exit 1;
+          fi
+          [[ "$previous_manifest" == "$(git hash-object scripts/patches/background-effects/SHA256SUMS)" ]] || {
+            echo "Downstream patch inputs changed; run a fresh compile instead." >&2; exit 1;
           }
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$head" --jq .content |
             base64 -d > "$RUNNER_TEMP/previous-build.yml"
@@ -202,6 +219,7 @@ jobs:
             -e "FEDORA_VERSION=$FEDORA_VERSION" -e "TESSEL_REF=$TESSEL_REF" \
             -e CARGO_BUILD_JOBS=2 \
             -v "$PWD/scripts/build-rpms.sh:/build-rpms.sh:ro" \
+            -v "$PWD/scripts/patches:/build-patches:ro" \
             -v "$PWD/output:/out" \
             registry.fedoraproject.org/fedora:45 /bin/bash /build-rpms.sh
       - name: Fix artifact ownership
@@ -215,6 +233,8 @@ jobs:
           name: tessel-rpm-logs
           path: |
             output/logs/
+            output/patch-components.json
+            output/patch-inputs.sha256
             output/rpm-manifest.txt
             output/tessel-commit.txt
           if-no-files-found: warn
