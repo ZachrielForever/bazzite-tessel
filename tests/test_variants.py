@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,25 @@ GTK4_DISABLE_LINE = "GDK_WAYLAND_DISABLE=" + GTK4_PROTOCOL
 
 SHARED_ENV_CONF = "system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf"
 SHARED_COLORS_CSS = "system_files/etc/skel/.config/gtk-4.0/colors.css"
-SHARED_PAYLOADS = (SHARED_ENV_CONF, SHARED_COLORS_CSS)
+SHARED_DEFAULT_WALLPAPERS = "system_files/etc/tessel/default-wallpapers"
+SHARED_JUST_RECIPES = "system_files/usr/share/ublue-os/just/60-custom.just"
+SHARED_VERIFY_PINS = "system_files/usr/share/tessel/tessel-verify-pins.txt"
+SHARED_PAYLOADS = (
+    SHARED_ENV_CONF,
+    SHARED_COLORS_CSS,
+    SHARED_DEFAULT_WALLPAPERS,
+    SHARED_JUST_RECIPES,
+    SHARED_VERIFY_PINS,
+)
+# Probe-verified base-file hashes pinned by tessel-verify (present on both
+# approved AMD bases and the nvidia-open image; see the fix-branch report).
+CONVERGENCE_SHA256 = "c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83"
+# fix3 (user-approved 2026-12-25): the convergence cube PNG becomes the default
+# wallpaper; probe-verified present in the pinned base bazzite-dx:45.20261221
+# @ sha256:f70cbb04cdf69389063ef492c1cacfc8cfab58e01b7c4b0658bdf1a10c203284.
+CONVERGENCE_PNG_SHA256 = "b0f6fa6f24625492c2c47bb29fbbc5553fd806469788b6721c0cf86ecb3be6f3"
+FISH_GREETING_SHA256 = "0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14"
+FISH_PROMPT_SHA256 = "ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f"
 
 WORKFLOWS = (
     ".github/workflows/build-shared-rpms.yml",
@@ -551,6 +570,211 @@ class WorkflowGuardTests(unittest.TestCase):
                 # No RPM compile job may exist in the variant workflows.
                 wf = self._workflow(rel)
                 self.assertNotIn("rpms", wf.get("jobs", {}))
+
+
+class SharedImageIdentityTests(unittest.TestCase):
+    """fix/bazzite-ification (2026-12-25): image identity regeneration lives
+    once in the shared lib and is called by both variant installers."""
+
+    def test_lib_defines_identity_function(self):
+        self.assertIn("tessel_image_identity() {", LIB)
+        self.assertIn("<<'PYIDENTITY'", LIB)
+        self.assertIn("identity gate", LIB)
+
+    def test_both_installers_call_identity(self):
+        for name, installer in (("amd", INSTALL_AMD), ("nvidia-open", INSTALL_NVIDIA)):
+            with self.subTest(variant=name):
+                self.assertIn(f'tessel_image_identity "{name}" "$built_commit"', installer)
+
+    def test_identity_confirmed_strings(self):
+        # User decision 2026-12-25: vendor = andy10115 (shared-project
+        # branding); the strings are confirmed, not proposed.
+        self.assertIn("CONFIRMED", LIB)
+        self.assertIn("andy10115", LIB)
+        self.assertIn("bazzite-tessel-", LIB)
+        self.assertNotIn("zachrielforever", LIB)
+        self.assertNotIn("PROPOSED", LIB)
+
+
+
+class SharedJustRecipesTests(unittest.TestCase):
+    """fix/bazzite-ification (2026-12-25, user-approved): the three Tessel
+    ujust recipes ship as the base master justfile's OPTIONAL 60-custom.just
+    import slot (import? "/usr/share/ublue-os/just/60-custom.just"), so no
+    base-owned file is modified. Behavioral fixtures execute the REAL recipe
+    bodies against temp trees, like the PYIDENTITY/PYENVIRONMENT fixtures."""
+
+    RECIPES = ("tessel-about", "tessel-verify", "tessel-motd")
+
+    def _recipe_text(self):
+        return (ROOT / SHARED_JUST_RECIPES).read_text()
+
+    def _recipe_body(self, name):
+        """Extract a shebang recipe body from the payload, dedented the way
+        just dedents shebang recipe bodies."""
+        lines = self._recipe_text().splitlines()
+        start = None
+        for i, line in enumerate(lines):
+            if line == f"{name}:":
+                start = i + 1
+                break
+        self.assertIsNotNone(start, f"recipe {name} not found in payload")
+        body = []
+        for line in lines[start:]:
+            if line and not line.startswith((" ", "\t")):
+                break
+            body.append(line)
+        indents = [len(l) - len(l.lstrip()) for l in body if l.strip()]
+        self.assertTrue(indents, f"recipe {name} has an empty body")
+        cut = min(indents)
+        return "\n".join(l[cut:] for l in body) + "\n"
+
+    def _run_body(self, name, env):
+        body = self._recipe_body(name)
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+            f.write(body)
+            path = f.name
+        full_env = dict(os.environ)
+        full_env.update(env)
+        return subprocess.run(["bash", path], capture_output=True, text=True, env=full_env)
+
+    def test_payload_declares_three_recipes_and_import_slot_rationale(self):
+        text = self._recipe_text()
+        for name in self.RECIPES:
+            self.assertIn(f"\n{name}:", text)
+        self.assertIn("60-custom.just", text)
+        self.assertIn("import?", text)
+        self.assertIn("ujust", text)
+
+    def test_both_containerfiles_copy_recipe_payloads(self):
+        for name, containerfile in (("amd", CONTAINERFILE_AMD), ("nvidia-open", CONTAINERFILE_NVIDIA)):
+            with self.subTest(variant=name):
+                for rel in (SHARED_JUST_RECIPES, SHARED_VERIFY_PINS):
+                    dest = "/" + rel.removeprefix("system_files/")
+                    self.assertIn(f"COPY {rel} {dest}", containerfile)
+
+    def test_verify_pins_match_repo_payloads_and_base_constants(self):
+        pins = {}
+        for line in (ROOT / SHARED_VERIFY_PINS).read_text().splitlines():
+            if not line.strip():
+                continue
+            digest, rel = line.split("  ", 1)
+            pins[rel] = digest
+        self.assertEqual(len(pins), 8)
+        repo_map = {
+            "etc/environment.d/90-tessel-gtk4-background-effects.conf": SHARED_ENV_CONF,
+            "etc/skel/.config/gtk-4.0/colors.css": SHARED_COLORS_CSS,
+            "etc/tessel/default-wallpapers": SHARED_DEFAULT_WALLPAPERS,
+            "usr/lib/plasmalogin/defaults.conf": "system_files/amd/usr/lib/plasmalogin/defaults.conf",
+        }
+        for rel, payload in repo_map.items():
+            with self.subTest(pin=rel):
+                self.assertEqual(pins[rel], sha256(ROOT / payload))
+        # the nvidia defaults.conf copy is byte-identical (divergence lock)
+        self.assertEqual(
+            pins["usr/lib/plasmalogin/defaults.conf"],
+            sha256(ROOT / "system_files/nvidia-open/usr/lib/plasmalogin/defaults.conf"),
+        )
+        # base-file pins match the probe-verified constants
+        self.assertEqual(pins["usr/share/wallpapers/convergence.jxl"], CONVERGENCE_SHA256)
+        self.assertEqual(pins["usr/share/wallpapers/convergence.png"], CONVERGENCE_PNG_SHA256)
+        self.assertEqual(
+            pins["usr/share/fish/vendor_functions.d/fish_greeting.fish"], FISH_GREETING_SHA256
+        )
+        self.assertEqual(
+            pins["usr/share/fish/vendor_functions.d/fish_prompt.fish"], FISH_PROMPT_SHA256
+        )
+
+    def test_recipe_bodies_are_valid_bash(self):
+        for name in self.RECIPES:
+            with self.subTest(recipe=name):
+                body = self._recipe_body(name)
+                self.assertTrue(body.startswith("#!/usr/bin/bash"))
+                with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+                    f.write(body)
+                    path = f.name
+                result = subprocess.run(["bash", "-n", path], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq required for tessel-about")
+    def test_tessel_about_executes_against_fixture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            info = Path(temp) / "image-info.json"
+            release = Path(temp) / "os-release"
+            info.write_text(json.dumps({
+                "image-name": "bazzite-tessel-amd",
+                "image-vendor": "andy10115",
+                "version": "45.20261221",
+            }))
+            release.write_text(
+                "VARIANT_ID=bazzite-tessel-amd\n"
+                "IMAGE_ID=\"bazzite-tessel-amd-45.20261221\"\n"
+                "ID=bazzite\n"
+            )
+            result = self._run_body("tessel-about", {
+                "TESSEL_IMAGE_INFO_FILE": str(info),
+                "TESSEL_OS_RELEASE_FILE": str(release),
+            })
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("bazzite-tessel-amd", result.stdout)
+            self.assertIn("andy10115", result.stdout)
+            self.assertIn("VARIANT_ID=bazzite-tessel-amd", result.stdout)
+
+    def test_tessel_verify_executes_ok_and_fails_loud(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "etc/environment.d").mkdir(parents=True)
+            target = root / "etc/environment.d/90-tessel-gtk4-background-effects.conf"
+            target.write_text("payload\n")
+            digest = sha256(target)
+            pins = root / "pins.txt"
+            pins.write_text(f"{digest}  etc/environment.d/90-tessel-gtk4-background-effects.conf\n")
+            env = {"TESSEL_VERIFY_ROOT": str(root), "TESSEL_VERIFY_PINS_FILE": str(pins)}
+            ok = self._run_body("tessel-verify", env)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("all shared payload hashes OK", ok.stdout)
+            target.write_text("tampered\n")
+            bad = self._run_body("tessel-verify", env)
+            self.assertNotEqual(bad.returncode, 0)
+            missing = self._run_body("tessel-verify", {
+                "TESSEL_VERIFY_ROOT": str(root),
+                "TESSEL_VERIFY_PINS_FILE": str(root / "nope.txt"),
+            })
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("pins file missing", missing.stderr)
+
+    def test_tessel_motd_executes_with_stub_renderer_and_fails_loud(self):
+        with tempfile.TemporaryDirectory() as temp:
+            renderer = Path(temp) / "renderer.sh"
+            renderer.write_text("#!/bin/bash\necho STUB-MOTD\n")
+            renderer.chmod(0o755)
+            ok = self._run_body("tessel-motd", {"TESSEL_MOTD_RENDERER": str(renderer)})
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("STUB-MOTD", ok.stdout)
+            bad = self._run_body("tessel-motd", {"TESSEL_MOTD_RENDERER": str(Path(temp) / "nope")})
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("renderer not executable", bad.stderr)
+
+    @unittest.skipUnless(shutil.which("just"), "just binary required")
+    def test_just_imports_recipes_via_optional_slot(self):
+        """The real just binary lists the recipes through a master justfile
+        mimicking the base's import? 60-custom.just slot."""
+        with tempfile.TemporaryDirectory() as temp:
+            just_dir = Path(temp) / "just"
+            just_dir.mkdir()
+            (just_dir / "60-custom.just").write_text(self._recipe_text())
+            master = Path(temp) / "master.just"
+            master.write_text(
+                "set allow-duplicate-recipes := true\n\n"
+                f"import? \"{just_dir}/60-custom.just\"\n"
+            )
+            listed = subprocess.run(
+                ["just", "--justfile", str(master), "--list"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            for name in self.RECIPES:
+                self.assertIn(name, listed.stdout)
 
 
 if __name__ == "__main__":

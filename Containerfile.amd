@@ -20,36 +20,68 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+# Re-declare so the pre-FROM build-arg value is visible to the LABEL below
+# (an ARG declared only before FROM is NOT in scope after FROM; without this
+# re-declaration io.bazzite-tessel.base-image rendered empty — found by the
+# fix1 strict inspection 2026-12-25, same pattern as Containerfile.nvidia-open).
+ARG BASE_IMAGE
 ARG FEDORA_VERSION=45
 ARG BASE_DESKTOP=kde
-ARG IMAGE_SOURCE=https://github.com/GloriousEggroll/tessel-desktop
+ARG IMAGE_SOURCE=https://github.com/andy10115/bazzite-tessel
+ARG IMAGE_VENDOR=andy10115
 ARG TESSEL_COMMIT=unknown
 LABEL org.opencontainers.image.title="Bazzite Tessel AMD (experimental)" \
       org.opencontainers.image.description="Unofficial Bazzite AMD (Deck lineage) derivative with Tessel Desktop; gaming track (GameMode/gamescope) included" \
       org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.url="${IMAGE_SOURCE}" \
+      org.opencontainers.image.vendor="${IMAGE_VENDOR}" \
       io.bazzite-tessel.variant="amd" \
+      io.bazzite-tessel.base-image="${BASE_IMAGE}" \
       io.bazzite-tessel.upstream-commit="${TESSEL_COMMIT}" \
       io.bazzite-tessel.base-desktop="${BASE_DESKTOP}"
+# org.opencontainers.image.licenses is deliberately omitted here (matching
+# Containerfile.nvidia-open): the payload mixes Apache-2.0 (Bazzite base) and
+# GPL-3.0-or-later (Tessel); the inherited base label may misrepresent this and
+# the SPDX expression is an explicit maintainer decision before any publication
+# (see variants/amd.json open gate "licensing" and docs/VARIANTS.md). Do not
+# guess an SPDX expression. Note: omitting the LABEL does not remove the
+# inherited base label — correcting it requires the maintainer decision above.
 
 # Shared GTK4 background-effects fix payloads (session-wide
 # GDK_WAYLAND_DISABLE via systemd environment.d + skel colors.css placeholder).
 # Copied from the SHARED tree so every variant inherits the same proven fix.
 COPY system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf /etc/environment.d/90-tessel-gtk4-background-effects.conf
 COPY system_files/etc/skel/.config/gtk-4.0/colors.css /etc/skel/.config/gtk-4.0/colors.css
+# Shared default-wallpapers override (fix/bazzite-ification rebrand +
+# cosmetics, user-approved 2026-12-25): drops the dangling Nobara-Hexfield
+# entry; the convergence cube wallpaper is first, Tessel Slate is the fallback.
+COPY system_files/etc/tessel/default-wallpapers /etc/tessel/default-wallpapers
+
+# Shared Tessel just recipes + verify pins (fix/bazzite-ification,
+# user-approved 2026-12-25): 60-custom.just is the OPTIONAL import slot
+# already declared in the base master justfile, so no base-owned file is
+# modified; provides ujust tessel-about / tessel-verify / tessel-motd.
+# See docs/VARIANTS.md "Image identity (shared)".
+COPY system_files/usr/share/ublue-os/just/60-custom.just /usr/share/ublue-os/just/60-custom.just
+COPY system_files/usr/share/tessel/tessel-verify-pins.txt /usr/share/tessel/tessel-verify-pins.txt
 
 # AMD gaming track payloads (Deck/SteamOS session policy): return-to-gamemode
-# bridge, default-session user unit, and the Return to Gaming Mode entry.
+# bridge and default-session user unit. The "Return to Gaming Mode" desktop
+# entry is PULLED from this image until Big Picture Mode work resumes (user
+# decision 2026-12-25; BPM deferred) — the helper binary and unit remain for
+# that future work. See variants/amd.json open gates and docs/AMD.md.
 COPY system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode /usr/libexec/bazzite-tessel-return-to-gamemode
 COPY system_files/amd/usr/lib/systemd/user/bazzite-tessel-default-session.service /usr/lib/systemd/user/bazzite-tessel-default-session.service
-COPY system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop /usr/share/applications/bazzite-tessel-return-to-game-mode.desktop
 
 # Greeter branding payload (user-approved 2026-12-25 plasmalogin revert): the
 # plasmalogin greeter defaults (WallpaperPluginId key) so the retained base DM
 # shows the branded greeter configuration. Byte-identical, hash-pinned copy of
 # the canonical file in the nvidia-open variant overlay (divergence between the
 # two copies is test-locked); see variants/amd.json open gates and docs/AMD.md.
-# The wallpaper symlinks themselves are NOT re-pointed on this base (explicit
-# open gate: base-state modification requires separate maintainer approval).
+# Wallpaper repoint (fix/bazzite-ification, 2026-12-25): Image/PreviewImage
+# point directly at /usr/share/wallpapers/convergence.jxl (present, hash
+# c30e7061…, on both AMD bases and the nvidia-open image), so no base-state
+# symlink modification is needed on AMD.
 COPY system_files/amd/usr/lib/plasmalogin/defaults.conf /usr/lib/plasmalogin/defaults.conf
 
 # RPMs, the installer, and the shared installer library arrive through

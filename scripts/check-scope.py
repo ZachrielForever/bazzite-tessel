@@ -57,6 +57,7 @@ EXACT_FILES = {
         "scripts/lib/tessel-common.sh",
         "scripts/select-variant.py",
         "tests/test_background_effect_patches.py",
+        "tests/test_rebrand.py",
         "tests/test_scope_classifier.py",
         "tests/test_variants.py",
     },
@@ -86,6 +87,7 @@ DIR_PREFIXES = {
         "keys/",
         "scripts/patches/background-effects/",
         "system_files/etc/",
+        "system_files/usr/",
     ),
     "amd": (
         "scripts/patches/amd/",

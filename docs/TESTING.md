@@ -7,6 +7,16 @@
 > validate the desktop session, visuals, and the shared GTK4 fix instead. See
 > [VARIANTS.md](VARIANTS.md), [AMD.md](AMD.md), and
 > [NVIDIA-OPEN.md](NVIDIA-OPEN.md).
+>
+> **BPM deferral (user decision 2026-12-25):** Big Picture Mode / gaming-mode
+> switch work is DEFERRED. The "Return to Gaming Mode" desktop entry is
+> **pulled from the AMD image** until BPM resumes (the helper binary and
+> default-session unit remain). Treat every Game Mode / steamosctl /
+> Return-to-Gaming-Mode checklist item below as **deferred** — do not expect
+> them to work, and do not file them as image defects. The steamos-manager
+> root-daemon startup failure on this base is documented in
+> `amd-gamemode-failure-chain.md` (scratch) and is out of scope while BPM is
+> deferred.
 
 **Do not run these commands until the chosen image variant has completed successfully, its package is public, and you have independently verified the exact signed digest using the README.** Use a spare Bazzite installation if available.
 
@@ -77,6 +87,78 @@ journalctl -b -u sddm
 SteamOS Manager sets a temporary SDDM session and stops `graphical-session.target`; the Tessel compositor runs directly under SDDM and may still need its own exit. The menu's transient bridge preserves the native switch command, requesting `tessel-wc --exit` only if the switch succeeded and the initiating user's exact compositor is still running. The general Bazzite helper is untouched. This is a source-derived integration, not evidence that the actual transition has been tested.
 
 Logs can contain usernames, paths, connected devices and other system information. Inspect before sharing.
+
+## Booted-system verification (read-only, user-run; fix/bazzite-ification 2026-12-25)
+
+Run these from a terminal on the booted image — they confirm what container
+probes (`matchpathcon` against the image policy) already showed statically:
+
+```sh
+# SELinux labels of the variant's new /etc files (expect etc_t; /etc/greetd -> xdm_etc_t)
+ls -Z /etc/environment.d/ /etc/skel/.config/gtk-4.0/ /etc/tessel/ \
+      /etc/xdg/xdg-desktop-portal-tessel/ /etc/environment /etc/pam.d/passwd \
+      /etc/security/limits.d/10-gamemode.conf /etc/greetd/ 2>&1
+# Policy expectation for the same paths (must agree with ls -Z)
+matchpathcon /etc/environment.d/90-tessel-gtk4-background-effects.conf \
+             /etc/skel/.config/gtk-4.0/colors.css /etc/tessel/displays/cfg.yaml \
+             /etc/xdg/xdg-desktop-portal-tessel/config /etc/greetd/config.toml
+
+# Image identity (fix/bazzite-ification): the MOTD source fields must show the
+# project identity, not the base's
+jq '{image_name, "image-name", vendor: ."image-vendor", ref: ."image-ref", version, commit: ."tessel-commit"}' \
+   /usr/share/ublue-os/image-info.json
+grep -E '^(VARIANT_ID|IMAGE_ID|PRETTY_NAME|BUILD_ID)=' /usr/lib/os-release
+/usr/libexec/ublue-motd        # MOTD must render the project identity
+
+# Tessel just recipes (fix/bazzite-ification, user-approved 2026-12-25):
+ujust --list | grep tessel          # tessel-about / tessel-verify / tessel-motd listed
+ujust tessel-about                 # identity: bazzite-tessel-<variant>, vendor andy10115
+ujust tessel-verify                 # all shared payload hashes OK
+ujust tessel-motd                   # MOTD renders the project identity
+
+# Greeter wallpaper repoint: the referenced file must exist
+grep -E '^(Image|PreviewImage)=' /usr/lib/plasmalogin/defaults.conf
+test -f /usr/share/wallpapers/convergence.jxl && echo "wallpaper OK"
+
+# Fish vendor greeting/prompt present with pinned hashes
+sha256sum /usr/share/fish/vendor_functions.d/fish_greeting.fish \
+          /usr/share/fish/vendor_functions.d/fish_prompt.fish
+
+# GTK4 fix present via BOTH launch paths
+grep -x 'GDK_WAYLAND_DISABLE=ext_background_effect_manager_v1' /etc/environment
+cat /etc/environment.d/90-tessel-gtk4-background-effects.conf | tail -1
+
+# The pulled desktop entry must be ABSENT (BPM deferred)
+test ! -e /usr/share/applications/bazzite-tessel-return-to-game-mode.desktop \
+  && echo "gaming-mode desktop entry pulled (expected while BPM is deferred)"
+
+# Visible rebrand (fix/bazzite-ification, user-approved 2026-12-25, fix3):
+# the dock app-menu button must show the COLORED Bazzite logo (blue->purple
+# gradient with white cube marks — the default on both bar variants since
+# fix3), NOT the old "n"-with-penguin mark — visual check on the dock
+# (leftmost button of the centered group). The embedded mark assets were
+# replaced at the source level.
+strings /usr/lib/tessel/tessel-dock | grep -i nobara
+#   expect: NO output (the old mark's SVG comments are gone from the binary)
+strings /usr/lib/tessel/tessel-settings | grep -i nobara
+#   expect: only the two "GTK themes (Nobara)" code-comment lines (allowed
+#   internal reference, deliberately not touched)
+strings /usr/lib/tessel/tessel-welcome | grep -i nobara
+#   expect: only the one "GTK themes (Nobara)" code-comment line (allowed)
+# The colored gradient is embedded in the dock binary (fix3 default):
+strings /usr/lib/tessel/tessel-dock | grep -c '0047AB'
+#   expect: >= 1 (the gradient stop color of the colored Bazzite logo)
+# The default-wallpaper override carries no old-branding reference; the
+# Bazzite convergence cube is the first candidate, Tessel Slate the fallback
+# (fix3, user-approved default):
+grep -ri nobara /etc/tessel/default-wallpapers
+#   expect: NO output
+grep -v '^#' /etc/tessel/default-wallpapers | grep -v '^$'
+#   expect: /usr/share/wallpapers/convergence.png then
+#           /usr/share/wallpapers/tessel/slate-3840x2160.png
+# The default wallpaper artwork itself is present (base-image file):
+test -f /usr/share/wallpapers/convergence.png && echo "convergence cube OK"
+```
 
 ## If something fails
 

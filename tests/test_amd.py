@@ -413,7 +413,12 @@ class AmdVariantConfigTests(unittest.TestCase):
         self.assertIn("system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode", allowlist)
         self.assertIn("system_files/amd/usr/lib/plasmalogin/defaults.conf", allowlist)
         self.assertIn("system_files/amd/usr/lib/systemd/user/bazzite-tessel-default-session.service", allowlist)
-        self.assertIn("system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop", allowlist)
+        # The Return to Gaming Mode desktop entry is PULLED until BPM resumes
+        # (user decision 2026-12-25): not in the allowlist, not on disk.
+        self.assertNotIn(
+            "system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop",
+            allowlist,
+        )
         for rel in allowlist + self.config["shared_payloads"]:
             self.assertTrue((ROOT / rel).exists(), f"missing configured path: {rel}")
 
@@ -430,7 +435,7 @@ class AmdVariantConfigTests(unittest.TestCase):
         self.assertEqual(amd_copy.read_bytes(), canonical.read_bytes())
         self.assertEqual(
             hashlib.sha256(amd_copy.read_bytes()).hexdigest(),
-            "0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3",
+            "8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1",
         )
 
 
@@ -445,11 +450,20 @@ class AmdContainerfileTests(unittest.TestCase):
         for rel in (
             "system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode",
             "system_files/amd/usr/lib/systemd/user/bazzite-tessel-default-session.service",
-            "system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop",
             "system_files/amd/usr/lib/plasmalogin/defaults.conf",
         ):
             dest = "/" + rel.removeprefix("system_files/amd/")
             self.assertIn(f"COPY {rel} {dest}", CONTAINERFILE)
+
+    def test_return_to_gaming_mode_desktop_entry_pulled(self):
+        """User decision 2026-12-25: the desktop entry is pulled until BPM
+        resumes; the helper binary and default-session unit remain."""
+        entry = "system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop"
+        self.assertNotIn(f"COPY {entry}", CONTAINERFILE)
+        self.assertFalse((ROOT / entry).exists(), "pulled desktop entry still on disk")
+        # The helper binary and unit remain in the payload for future BPM work.
+        self.assertIn("COPY system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode", CONTAINERFILE)
+        self.assertIn("COPY system_files/amd/usr/lib/systemd/user/bazzite-tessel-default-session.service", CONTAINERFILE)
 
     def test_shared_gtk4_payloads_copied_from_shared_tree(self):
         for rel in (
@@ -554,11 +568,14 @@ class AmdInstallerTests(unittest.TestCase):
         """Shared plasmalogin defaults.conf: hash pin + key proofs in installer."""
         self.assertIn("visual_defaults=/usr/lib/plasmalogin/defaults.conf", INSTALL)
         self.assertIn(
-            "0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3  /usr/lib/plasmalogin/defaults.conf",
+            "8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1  /usr/lib/plasmalogin/defaults.conf",
             INSTALL,
         )
         self.assertIn("grep -qxF 'WallpaperPluginId=org.kde.image'", INSTALL)
-        self.assertIn("grep -qxF 'Image=file:///usr/share/backgrounds/default.jxl'", INSTALL)
+        # Wallpaper repoint (fix/bazzite-ification): direct convergence path.
+        self.assertIn("grep -qxF 'Image=file:///usr/share/wallpapers/convergence.jxl'", INSTALL)
+        self.assertIn("grep -qxF 'PreviewImage=file:///usr/share/wallpapers/convergence.jxl'", INSTALL)
+        self.assertNotIn("Image=file:///usr/share/backgrounds/default.jxl", INSTALL)
         self.assertIn("Unexpected legacy plasmalogin WallpaperPlugin key", INSTALL)
 
     def _add_resolution_snippet(self):
@@ -706,7 +723,9 @@ class AmdPatchOverlayTests(unittest.TestCase):
     def test_overlay_content_byte_identical_to_shared(self):
         """AMD currently applies exactly the shared patch set."""
         for item in sorted(AMD_PATCH_DIR.iterdir()):
-            if item.name == "SHA256SUMS":
+            # Ignore generated caches (a local run once left
+            # scripts/patches/amd/__pycache__ and made this flaky).
+            if item.name in ("SHA256SUMS", "__pycache__") or not item.is_file():
                 continue
             with self.subTest(file=item.name):
                 shared_counterpart = SHARED_PATCH_DIR / item.name
@@ -717,7 +736,11 @@ class AmdPatchOverlayTests(unittest.TestCase):
         listed = set()
         for line in (AMD_PATCH_DIR / "SHA256SUMS").read_text().splitlines():
             listed.add(line.split("  ", 1)[1])
-        actual = {p.name for p in AMD_PATCH_DIR.iterdir() if p.name != "SHA256SUMS"}
+        actual = {
+            p.name
+            for p in AMD_PATCH_DIR.iterdir()
+            if p.is_file() and p.name not in ("SHA256SUMS", "__pycache__")
+        }
         self.assertEqual(actual, listed)
 
 
@@ -765,6 +788,158 @@ class AmdWorkflowTests(unittest.TestCase):
     def test_tessel_ref_pinned(self):
         self.assertIn(f'TESSEL_REF: "{TESSEL_PIN}"', WORKFLOW)
         self.assertNotIn("inputs.tessel_ref", WORKFLOW)
+
+
+LIB = (ROOT / "scripts/lib/tessel-common.sh").read_text()
+INSTALL_NVIDIA = (ROOT / "scripts/install-tessel-nvidia-open.sh").read_text()
+
+# Real base shapes, probe-captured 2026-12-25 on bazzite-dx:45.20261221
+# (sha256:f70cbb04…): used by the PYIDENTITY behavioral fixtures below.
+BASE_IMAGE_INFO = {
+    "image-name": "bazzite-dx",
+    "image-vendor": "ublue-os",
+    "image-ref": "ostree-image-signed:docker://ghcr.io/ublue-os/bazzite-dx",
+    "image-tag": "stable",
+    "image-branch": "stable",
+    "base-image-name": "kinoite",
+    "fedora-version": "45",
+    "version": "45.20261221",
+    "version-pretty": "Stable (F45.20261221)",
+}
+BASE_OS_RELEASE = (
+    'NAME="Bazzite"\n'
+    'VERSION="45.20261221 (Kinoite)"\n'
+    "ID=bazzite\n"
+    'ID_LIKE="fedora"\n'
+    'VERSION_ID=45\n'
+    'VARIANT="KDE"\n'
+    "VARIANT_ID=bazzite-dx\n"
+    "OSTREE_VERSION='45.20261221'\n"
+    'BUILD_ID="Stable (F45.20261221)"\n'
+    'BOOTLOADER_NAME="Bazzite Stable (F45.20261221)"\n'
+    'IMAGE_ID="bazzite-dx-45.20261221"\n'
+    'PRETTY_NAME="Bazzite"\n'
+)
+NEW_DEFAULTS_SHA256 = "8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1"
+FISH_GREETING_SHA256 = "0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14"
+FISH_PROMPT_SHA256 = "ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f"
+COMMIT = "5d36a30686be00f3404bf004bde354a5a0107844"
+
+
+def embedded_python_lib(marker):
+    return LIB.split("<<'" + marker + "'\n", 1)[1].split("\n" + marker, 1)[0]
+
+
+class AmdBazziteIficationTests(unittest.TestCase):
+    """fix/bazzite-ification (2026-12-25): wallpaper repoint, fish vendor
+    verification, image identity regeneration, pulled gaming-mode entry."""
+
+    def _run_pyidentity(self, image_info, os_release, variant="amd", commit=COMMIT):
+        """Execute the REAL PYIDENTITY block from the shared lib against temp
+        files shaped like the probe-captured 45.20261221 base."""
+        with tempfile.TemporaryDirectory() as temp:
+            info = Path(temp) / "image-info.json"
+            release = Path(temp) / "os-release"
+            info.write_text(image_info if isinstance(image_info, str) else json.dumps(image_info))
+            release.write_text(os_release)
+            result = subprocess.run(
+                [sys.executable, "-c", embedded_python_lib("PYIDENTITY"),
+                 str(info), str(release), variant, commit],
+                capture_output=True,
+                text=True,
+            )
+            return result, info.read_text(), release.read_text()
+
+    def test_defaults_conf_repointed_exact_content(self):
+        expected = (
+            "[Greeter]\n"
+            "WallpaperPluginId=org.kde.image\n"
+            "\n"
+            "[Greeter][Wallpaper][org.kde.image][General]\n"
+            "Image=file:///usr/share/wallpapers/convergence.jxl\n"
+            "PreviewImage=file:///usr/share/wallpapers/convergence.jxl\n"
+        )
+        for rel in (
+            "system_files/amd/usr/lib/plasmalogin/defaults.conf",
+            "system_files/nvidia-open/usr/lib/plasmalogin/defaults.conf",
+        ):
+            path = ROOT / rel
+            with self.subTest(payload=rel):
+                self.assertEqual(path.read_text(), expected)
+                self.assertEqual(sha256(path), NEW_DEFAULTS_SHA256)
+
+    def test_fish_vendor_verification_block(self):
+        """AMD verifies the base-native fish greeting/prompt fail-closed."""
+        self.assertIn("fish_vendor=/usr/share/fish/vendor_functions.d", INSTALL)
+        self.assertIn(f"{FISH_GREETING_SHA256}  /usr/share/fish/vendor_functions.d/fish_greeting.fish", INSTALL)
+        self.assertIn(f"{FISH_PROMPT_SHA256}  /usr/share/fish/vendor_functions.d/fish_prompt.fish", INSTALL)
+        self.assertIn("Missing fish vendor payload on this base", INSTALL)
+        self.assertIn("FISH_HASHES", INSTALL)
+
+    def test_identity_wired_in_lib_and_both_installers(self):
+        self.assertIn("tessel_image_identity() {", LIB)
+        self.assertIn("<<'PYIDENTITY'", LIB)
+        self.assertIn('tessel_image_identity "amd" "$built_commit"', INSTALL)
+        self.assertIn('tessel_image_identity "nvidia-open" "$built_commit"', INSTALL_NVIDIA)
+        self.assertIn("built_commit=$(tr -d '[:space:]' < /run/tessel-rpms/tessel-commit.txt)", INSTALL)
+
+    def test_pyidentity_success_regenerates_identity(self):
+        result, info_text, release_text = self._run_pyidentity(BASE_IMAGE_INFO, BASE_OS_RELEASE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        info = json.loads(info_text)
+        self.assertEqual(info["image-name"], "bazzite-tessel-amd")
+        self.assertEqual(info["image-vendor"], "andy10115")
+        self.assertEqual(
+            info["image-ref"],
+            "ostree-image-signed:docker://ghcr.io/andy10115/bazzite-tessel-amd",
+        )
+        self.assertEqual(info["image-tag"], "stable")
+        self.assertEqual(info["version"], "45.20261221")  # derived from the base date
+        self.assertEqual(info["base-image-name"], "kinoite")  # base field preserved
+        self.assertEqual(info["tessel-commit"], COMMIT)
+        # os-release: identifying fields rewritten, quoting style preserved,
+        # safety carve-outs byte-identical.
+        self.assertIn("VARIANT_ID=bazzite-tessel-amd\n", release_text)
+        self.assertIn('IMAGE_ID="bazzite-tessel-amd-45.20261221"\n', release_text)
+        self.assertIn("OSTREE_VERSION='45.20261221'\n", release_text)
+        self.assertIn('PRETTY_NAME="Bazzite Tessel amd"\n', release_text)
+        for untouched in (
+            "ID=bazzite\n",
+            'ID_LIKE="fedora"\n',
+            "VERSION_ID=45\n",
+            'VERSION="45.20261221 (Kinoite)"\n',
+            'NAME="Bazzite"\n',
+        ):
+            self.assertIn(untouched, release_text)
+
+    def test_pyidentity_idempotent_on_regenerated_files(self):
+        result, info_text, release_text = self._run_pyidentity(BASE_IMAGE_INFO, BASE_OS_RELEASE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        again, info2, release2 = self._run_pyidentity(info_text, release_text)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(info2, info_text)
+        self.assertEqual(release2, release_text)
+
+    def test_pyidentity_fails_loud_on_missing_os_release_key(self):
+        broken = BASE_OS_RELEASE.replace("VARIANT_ID=bazzite-dx\n", "")
+        result, info_text, release_text = self._run_pyidentity(BASE_IMAGE_INFO, broken)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identity gate", result.stderr)
+        # Atomic fail-closed: NEITHER file is written when validation fails.
+        self.assertEqual(release_text, broken)
+        self.assertEqual(json.loads(info_text), BASE_IMAGE_INFO)
+
+    def test_pyidentity_fails_loud_on_bad_base_image_info(self):
+        bad = dict(BASE_IMAGE_INFO)
+        del bad["version"]
+        result, _, _ = self._run_pyidentity(bad, BASE_OS_RELEASE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identity gate", result.stderr)
+
+    def test_pyidentity_rejects_unsafe_variant(self):
+        result, _, _ = self._run_pyidentity(BASE_IMAGE_INFO, BASE_OS_RELEASE, variant="amd; rm -rf /")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("identity gate", result.stderr)
 
 
 if __name__ == "__main__":

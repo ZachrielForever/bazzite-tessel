@@ -407,15 +407,22 @@ do
 done
 
 sha256sum -c - <<'VISUAL_HASHES'
-0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3  /usr/lib/plasmalogin/defaults.conf
+8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1  /usr/lib/plasmalogin/defaults.conf
 0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14  /usr/share/fish/vendor_functions.d/fish_greeting.fish
 ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f  /usr/share/fish/vendor_functions.d/fish_prompt.fish
 c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83  /usr/share/wallpapers/convergence.jxl
 VISUAL_HASHES
 
+# Wallpaper repoint (fix/bazzite-ification, 2026-12-25): the shared
+# defaults.conf now points Image/PreviewImage directly at
+# file:///usr/share/wallpapers/convergence.jxl (probe-verified present with
+# hash c30e7061… on both variant bases and images) instead of
+# /usr/share/backgrounds/default.jxl. The default.jxl symlinks restored below
+# remain for base-state fidelity on this variant; the greeter no longer
+# depends on them.
 grep -qxF 'WallpaperPluginId=org.kde.image' "$visual_defaults"
-grep -qxF 'Image=file:///usr/share/backgrounds/default.jxl' "$visual_defaults"
-grep -qxF 'PreviewImage=file:///usr/share/backgrounds/default.jxl' "$visual_defaults"
+grep -qxF 'Image=file:///usr/share/wallpapers/convergence.jxl' "$visual_defaults"
+grep -qxF 'PreviewImage=file:///usr/share/wallpapers/convergence.jxl' "$visual_defaults"
 if grep -qxF 'WallpaperPlugin=org.kde.image' "$visual_defaults"; then
     echo "Unexpected legacy plasmalogin WallpaperPlugin key" >&2
     exit 1
@@ -524,6 +531,16 @@ log "new-user default shell: /etc/default/useradd SHELL=/usr/bin/fish (guarded, 
 # /etc/default/useradd SHELL default above); both are guarded and idempotent.
 tessel_gtk4_background_effects_fix
 log "GTK4 background-effects fix: applied via shared scripts/lib/tessel-common.sh"
+
+# --- Image identity regeneration (fix/bazzite-ification, 2026-12-25) ---------
+# Stop reporting as the base: regenerate the image metadata JSON + the
+# identifying os-release fields via the shared library (mirrors upstream
+# build_files/image-info.sh). Proposed strings are flagged for user
+# confirmation in docs/VARIANTS.md and the fix-branch report. This supersedes
+# the earlier metadata deferral for the identifying fields only; the TTY and
+# MOTD runtime files remain untouched (see tests/test_nvidia_open.py).
+tessel_image_identity "nvidia-open" "$built_commit"
+log "image identity: regenerated via shared scripts/lib/tessel-common.sh"
 
 # --- rpm-ostree database finalization (same as the Deck installer) ----------
 dnf5 clean all

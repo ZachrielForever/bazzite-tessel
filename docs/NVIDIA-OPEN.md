@@ -93,6 +93,16 @@ file matches byte-for-byte) and isolated the discrepancy to package ownership
 and removal during the variant stack: `kde-settings-plasmalogin` provides
 `defaults.conf`, while `desktop-backgrounds-compat` provides all three default
 wallpaper paths and is required by SDDM. Those owner packages are absent from
+
+> **fix/bazzite-ification update (2026-12-25):** the shared `defaults.conf`
+> (both variant copies, byte-identical, test-locked) was repointed from
+> `file:///usr/share/backgrounds/default.jxl` to
+> `file:///usr/share/wallpapers/convergence.jxl` (sha256 `c30e7061…`, present
+> on both variant bases/images), new payload sha256
+> `8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1`. The
+> installer still restores the `default.jxl`/`default-dark.jxl` symlinks on
+> this variant for base-state fidelity, but the greeter no longer depends on
+> them. See docs/AMD.md and variants/amd.json gate `greeter-branding-wallpaper`.
 the final image; Deck installs SDDM and DX later removes it. The exact DNF
 transaction is not directly log-verified, so no stronger claim is made. This
 draft restores the files after its RPM transaction, with no later DNF step;
@@ -148,6 +158,13 @@ searched vendor path, byte-identical to the exact base-tag content:
 
 - `fish_greeting.fish`: SHA256 `0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14`
 - `fish_prompt.fish`: SHA256 `ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f`
+
+> **fix/bazzite-ification note (2026-12-25):** the approved AMD base
+> `45.20261221` now ships both files natively in `vendor_functions.d` with
+> these exact hashes (probe-verified), so the AMD installer verifies
+> presence + hash fail-closed instead of copying; the overlay copies remain
+> for this variant's pinned older base. Fish also moved 4.6.0 → 4.9.3 between
+> the two AMD bases.
 
 Current upstream moved these files to `vendor_functions.d` in commit
 `b6b379c1baf203262105732b28c4eb2ce15eb7a3`. A disposable fixture mount
@@ -210,10 +227,20 @@ so they are unchanged. `/etc/issue`, `/etc/motd`, TTY units, and the MOTD
 implementation are also unchanged; no custom static TTY banner is added.
 
 The inherited `/usr/share/ublue-os/image-info.json` still identifies
-`ghcr.io/ublue-os/bazzite-dx-nvidia:stable`, so the current MOTD can display
-that base name. Renaming image metadata or the MOTD template is **deferred**:
-rollback, hardware-setup, Flatpak, session, and fetch helpers consume those
-fields.
+`ghcr.io/ublue-os/bazzite-dx-nvidia:stable` on the pinned base, so the current
+MOTD can display that base name. **fix/bazzite-ification (2026-12-25)
+supersedes the metadata half of this deferral:** both variant installers now
+call the shared `tessel_image_identity`, which regenerates image-info.json and
+the identifying os-release fields with the confirmed strings (user
+decision 2026-12-25; see docs/VARIANTS.md); the MOTD then shows the project
+identity.
+The TTY/MOTD runtime files themselves remain **deferred**/unchanged:
+`/etc/issue`, `/etc/motd`, TTY units, the `ublue-motd` implementation and the
+MOTD template are not modified, and no custom static TTY banner is added.
+Rollback, hardware-setup, Flatpak, session, and fetch helpers that consume the
+base fields were probed (display-only consumers: fastfetch & similar); the
+guarded rewrite keeps `ID`/`ID_LIKE`/`VERSION_ID`/`VERSION`/`NAME`/`CPE_NAME`
+byte-identical to the base for exactly that reason.
 
 ### Image Metadata
 

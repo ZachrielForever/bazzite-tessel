@@ -43,6 +43,29 @@ EXPECTED_PATCH_FILES = {
         "components/dock/src/app.rs",
         "components/dock/tests/e_headless.rs",
     },
+    # fix/bazzite-ification rebrand (user-approved 2026-12-25): the embedded
+    # Nobara mark SVG assets are replaced with the Bazzite logo.
+    "rebrand-dock-mark.patch": {
+        "components/dock/src/app/tessel-dock-app-menu.svg",
+        "components/dock/src/app/tessel-dock-app-menu-on-light.svg",
+        "components/dock/src/ui/surface/groups.rs",
+    },
+    "rebrand-layout-marks.patch": {
+        "components/settings/desktop/layouts/gnome.svg",
+        "components/settings/desktop/layouts/gnome-ubuntu.svg",
+        "components/settings/desktop/layouts/kde.svg",
+        "components/settings/desktop/layouts/mac.svg",
+        "components/settings/desktop/layouts/tessel.svg",
+        "components/settings/desktop/layouts/win.svg",
+    },
+}
+LAYOUT_MARK_PATHS = {
+    "components/settings/desktop/layouts/gnome.svg",
+    "components/settings/desktop/layouts/gnome-ubuntu.svg",
+    "components/settings/desktop/layouts/kde.svg",
+    "components/settings/desktop/layouts/mac.svg",
+    "components/settings/desktop/layouts/tessel.svg",
+    "components/settings/desktop/layouts/win.svg",
 }
 EXPECTED_COMPONENT_PATHS = {
     "shell": {
@@ -57,7 +80,12 @@ EXPECTED_COMPONENT_PATHS = {
         "components/dock/tests/e_headless.rs",
         "crates/core/src/lib.rs",
         "crates/core/src/startup.rs",
+        "components/dock/src/ui/surface/groups.rs",
+        "components/dock/src/app/tessel-dock-app-menu.svg",
+        "components/dock/src/app/tessel-dock-app-menu-on-light.svg",
     },
+    "settings": set(LAYOUT_MARK_PATHS),
+    "welcome": set(LAYOUT_MARK_PATHS),
 }
 FIXTURE_SPEC = """%{!?commit:%global commit __COMMIT__}
 %{!?vendorlock:%global vendorlock 5bc8d264974d}
@@ -153,7 +181,12 @@ class PatchInputTests(unittest.TestCase):
         actual = {
             str(path.relative_to(PATCH_DIR))
             for path in PATCH_DIR.rglob("*")
-            if path.is_file() and path.name != "SHA256SUMS"
+            # Ignore generated caches (a local run once left
+            # scripts/patches/background-effects/__pycache__ behind and
+            # made this test flaky); only real payload files count.
+            if path.is_file()
+            and path.name != "SHA256SUMS"
+            and "__pycache__" not in path.parts
         }
         self.assertEqual(actual, listed)
 
@@ -399,21 +432,47 @@ class SourceApplicabilityTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
 
     def test_component_context_mismatch_fails_closed(self):
-        cases = {
-            "shell": (
+        cases = [
+            (
+                "shell",
                 "components/shell/src/app.rs",
                 "pub fn run(argv: Vec<String>) -> i32 {",
                 "pub fn run_changed(argv: Vec<String>) -> i32 {",
                 "shell-background-effect-startup.patch",
             ),
-            "dock": (
+            (
+                "dock",
                 "components/dock/src/app.rs",
                 "pub fn main() -> i32 {",
                 "pub fn main_changed() -> i32 {",
                 "dock-background-effect-startup.patch",
             ),
-        }
-        for component, (relative, needle, replacement, patch) in cases.items():
+            # Rebrand patches (fix/bazzite-ification 2026-12-25): a changed
+            # mark asset or layout mockup must fail the patch, not silently
+            # apply against unexpected source.
+            (
+                "dock",
+                "components/dock/src/app/tessel-dock-app-menu.svg",
+                'viewBox="-20.6 -20.6 247.7 247.7"',
+                'viewBox="-20.6 -20.6 300.0 300.0"',
+                "rebrand-dock-mark.patch",
+            ),
+            (
+                "settings",
+                "components/settings/desktop/layouts/gnome.svg",
+                '<g transform="translate(104.8 85.4) scale(0.02715)">',
+                '<g transform="translate(104.8 85.4) scale(0.09999)">',
+                "rebrand-layout-marks.patch",
+            ),
+            (
+                "welcome",
+                "components/settings/desktop/layouts/win.svg",
+                '<g transform="translate(47.5 87.5) scale(0.03152)">',
+                '<g transform="translate(47.5 87.5) scale(0.09999)">',
+                "rebrand-layout-marks.patch",
+            ),
+        ]
+        for component, relative, needle, replacement, patch in cases:
             with self.subTest(component=component), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary) / "source"
                 export_source(self.source_repo, CONFIG[component]["commit"], root)

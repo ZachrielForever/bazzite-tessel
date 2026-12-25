@@ -18,7 +18,10 @@
   ],
   "shared_payloads": [
     "system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf",
-    "system_files/etc/skel/.config/gtk-4.0/colors.css"
+    "system_files/etc/skel/.config/gtk-4.0/colors.css",
+    "system_files/etc/tessel/default-wallpapers",
+    "system_files/usr/share/ublue-os/just/60-custom.just",
+    "system_files/usr/share/tessel/tessel-verify-pins.txt"
   ],
   "tessel_ref": "5d36a30686be00f3404bf004bde354a5a0107844",
   "gaming_policy": "suppressed-per-user-request-base-unchanged",

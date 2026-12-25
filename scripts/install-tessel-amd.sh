@@ -264,25 +264,57 @@ echo "AMD display-manager: base plasmalogin retained ($(readlink "$dm_link")), e
 # hash-pinned copy of the canonical system_files/nvidia-open overlay file
 # (divergence between the two copies is test-locked) — to
 # /usr/lib/plasmalogin/defaults.conf. plasmalogin 6.8.3 reads WallpaperPluginId,
-# not Bazzite's legacy WallpaperPlugin key. The wallpaper symlinks themselves
-# are NOT re-pointed on this base (base-state modification — explicit open gate
-# in variants/amd.json; see docs/AMD.md).
+# not Bazzite's legacy WallpaperPlugin key.
+# Wallpaper repoint (fix/bazzite-ification, 2026-12-25): Image/PreviewImage now
+# point DIRECTLY at file:///usr/share/wallpapers/convergence.jxl — probe-verified
+# present with identical hash c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83
+# on the 45.20261125 AMD base, the 45.20261221 AMD base, and the nvidia-open
+# image — instead of /usr/share/backgrounds/default.jxl, which exists on NEITHER
+# AMD base (the nvidia-open installer restores that symlink on its own base;
+# see variants/amd.json open gate greeter-branding-wallpaper-symlinks and
+# docs/AMD.md). No base-state symlink modification is needed on AMD anymore.
 visual_defaults=/usr/lib/plasmalogin/defaults.conf
 test -f "$visual_defaults" || {
     echo "Missing greeter branding payload: $visual_defaults" >&2
     exit 1
 }
 sha256sum -c - <<'BRANDING_HASHES'
-0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3  /usr/lib/plasmalogin/defaults.conf
+8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1  /usr/lib/plasmalogin/defaults.conf
 BRANDING_HASHES
 grep -qxF 'WallpaperPluginId=org.kde.image' "$visual_defaults"
-grep -qxF 'Image=file:///usr/share/backgrounds/default.jxl' "$visual_defaults"
-grep -qxF 'PreviewImage=file:///usr/share/backgrounds/default.jxl' "$visual_defaults"
+grep -qxF 'Image=file:///usr/share/wallpapers/convergence.jxl' "$visual_defaults"
+grep -qxF 'PreviewImage=file:///usr/share/wallpapers/convergence.jxl' "$visual_defaults"
 if grep -qxF 'WallpaperPlugin=org.kde.image' "$visual_defaults"; then
     echo "Unexpected legacy plasmalogin WallpaperPlugin key" >&2
     exit 1
 fi
-echo "AMD greeter branding: plasmalogin defaults.conf present, SHA256 verified (shared with the nvidia-open overlay)"
+# The referenced wallpaper must exist in the composed image (fail-closed):
+wallpaper=/usr/share/wallpapers/convergence.jxl
+test -f "$wallpaper"
+grep -qxF 'c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83  '"$wallpaper" <(sha256sum "$wallpaper")
+echo "AMD greeter branding: plasmalogin defaults.conf present, SHA256 verified, wallpaper path exists (shared with the nvidia-open overlay)"
+
+# Fish vendor greeting/prompt (AMD branding share, fix/bazzite-ification
+# 2026-12-25): the approved AMD base 45.20261221 ships Bazzite's
+# fish_greeting.fish / fish_prompt.fish natively in
+# /usr/share/fish/vendor_functions.d/ (probe-verified, unowned base files,
+# hashes identical to the nvidia-open overlay copies). Verify presence and
+# exact hash fail-closed instead of copying: on any base that does not ship
+# them the build stops loudly instead of silently losing the greeting/prompt.
+fish_vendor=/usr/share/fish/vendor_functions.d
+for payload in "$fish_vendor/fish_greeting.fish" "$fish_vendor/fish_prompt.fish"; do
+    if [[ ! -f "$payload" ]]; then
+        echo "Missing fish vendor payload on this base: $payload" >&2
+        echo "The approved AMD base ships Bazzite's fish greeting/prompt natively;" >&2
+        echo "choose a base that ships them or add a reviewed shared payload copy." >&2
+        exit 1
+    fi
+done
+sha256sum -c - <<'FISH_HASHES'
+0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14  /usr/share/fish/vendor_functions.d/fish_greeting.fish
+ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f  /usr/share/fish/vendor_functions.d/fish_prompt.fish
+FISH_HASHES
+echo "AMD fish branding: vendor greeting/prompt present on base, SHA256 verified (native on 45.20261221)"
 
 # Change only the selected base's first-boot desktop target. Keep the other
 # branch, the gamescope session, and original desktop session files intact.
@@ -468,6 +500,19 @@ PYACCOUNTS
 # scripts/lib/tessel-common.sh so both variants inherit the proven fix.
 # Root cause and evidence: docs/VARIANTS.md and docs/BACKGROUND-EFFECTS.md.
 tessel_gtk4_background_effects_fix
+
+# --- Image identity regeneration (fix/bazzite-ification, 2026-12-25) ---------
+# Stop reporting as the base: regenerate image-info.json + the identifying
+# os-release fields via the shared library (mirrors upstream
+# build_files/image-info.sh). Proposed strings are flagged for user
+# confirmation in docs/VARIANTS.md and the fix-branch report. The commit comes
+# from the consumed RPM artifact (same file the NVIDIA installer reads).
+built_commit=$(tr -d '[:space:]' < /run/tessel-rpms/tessel-commit.txt)
+[[ "$built_commit" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "AMD identity gate: tessel-commit.txt is not 40-hex: $built_commit" >&2
+    exit 1
+}
+tessel_image_identity "amd" "$built_commit"
 
 dnf5 clean all
 rm -f /var/log/dnf5.log

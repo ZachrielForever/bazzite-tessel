@@ -169,6 +169,16 @@ fail-loud until closed by reviewed changes. Current gates include:
   (`amd`).
 - **GNOME desktop option** — the pre-matrix workflow offered a GNOME matrix;
   the AMD variant pins `kde`. Restoring GNOME is a maintainer decision (`amd`).
+- **AMD greeter wallpaper** — the shared `defaults.conf` was repointed
+  (fix/bazzite-ification, 2026-12-25) from `/usr/share/backgrounds/default.jxl`
+  (probe-verified present on NEITHER AMD base; this corrects the earlier gate
+  text) directly at `/usr/share/wallpapers/convergence.jxl` (sha256
+  `c30e7061…`, present on both AMD bases and the nvidia-open image); still
+  open until a built image's greeter render is visually validated (`amd`).
+- **Return to Gaming Mode entry pulled** — the AMD desktop entry is pulled
+  from the image payload/allowlist until Big Picture Mode work resumes (user
+  decision 2026-12-25; BPM deferred); the helper binary and default-session
+  unit remain (`amd`).
 - **Licensing** — mixed Apache-2.0/GPL-3.0 payload vs inherited label; explicit
   maintainer decision required (both).
 - **Chunkah rechunk** — legacy OSTree label handling before publish (both).
@@ -224,6 +234,42 @@ payloads the variant composes), `tessel_ref` (40-hex), `gaming_policy`,
 `desktop_only`, `hardwareValidated`, `open_gates`. Referenced files must exist;
 unknown variants, schema violations, and unsafe paths exit 2.
 
+## Image identity (shared, fix/bazzite-ification 2026-12-25)
+
+Both variant installers call the shared `tessel_image_identity` (in
+`scripts/lib/tessel-common.sh`), which regenerates
+`/usr/share/ublue-os/image-info.json` and the identifying `/usr/lib/os-release`
+fields so the composed image stops reporting as the base — mirroring upstream
+Bazzite's `build_files/image-info.sh`. **Confirmed strings (user decision
+2026-12-25 — shared-project branding):** `image-name =
+bazzite-tessel-<variant>`, `image-vendor = andy10115`, `image-ref =
+ostree-image-signed:docker://ghcr.io/andy10115/bazzite-tessel-<variant>`
+(the ref records the canonical registry namespace; it does not decide any
+machine's delivery method),
+`image-tag`/`image-branch = stable`, `version` = the base version (base date),
+`version-pretty = "Bazzite Tessel <variant> (F<version>)"`, plus an additive
+`tessel-commit` field. Safety carve-outs: os-release `ID`, `ID_LIKE`,
+`VERSION_ID`, `VERSION`, `NAME`, `CPE_NAME` etc. stay byte-identical to the
+base; only `VARIANT_ID`, `IMAGE_ID`, `BUILD_ID`, `BOOTLOADER_NAME`,
+`OSTREE_VERSION`, `PRETTY_NAME` are rewritten (guarded exactly-one-match,
+quoting preserved, atomic fail-closed). The MOTD reads image-info.json, so it
+shows the project identity afterwards; uupd derives the image ref from
+`bootc status`, not image-info.json. Behavioral fixtures execute the real
+PYIDENTITY block against temp files (tests/test_amd.py,
+tests/test_variants.py). See docs/AMD.md for the full rationale.
+
+The same branch adds the shared `system_files/usr/` payload tree (new shared
+scope prefix in scripts/check-scope.py, with the matching
+`system_files/usr/**` PR glob in build-shared-rpms.yml):
+`system_files/usr/share/ublue-os/just/60-custom.just` (three ujust recipes —
+`tessel-about`, `tessel-verify`, `tessel-motd` — shipped through the base
+master justfile's optional `import?` 60-custom.just slot, so no base-owned
+file is modified) and `system_files/usr/share/tessel/tessel-verify-pins.txt`
+(the hash pins `ujust tessel-verify` checks). Both are copied by both variant
+Containerfiles and listed in both variants' `shared_payloads`; behavioral
+fixtures execute the real recipe bodies (tests/test_variants.py,
+SharedJustRecipesTests).
+
 ## Testing
 
 ```bash
@@ -231,6 +277,11 @@ python3 -m unittest discover -s tests -v     # full suite: shared + amd + nvidia
 bash -n scripts/*.sh scripts/lib/*.sh        # syntax
 ```
 
-The suite is host-independent (fixture tests only). The three
-`SourceApplicabilityTests` additionally require `TESSEL_SOURCE_REPO` (a Tessel
-clone) and GNU patch; they skip cleanly without them and run in CI.
+The suite is fixture-based. Requirements beyond a bare python3: GNU `patch`
+and `pyyaml` (three modules import `yaml`) plus `TESSEL_SOURCE_REPO` (a Tessel
+clone at the pinned ref) for the `SourceApplicabilityTests` source-export
+tests, which skip cleanly without the clone. Bare hosts may lack GNU patch /
+pyyaml, so the established method is the disposable pinned `fedora:45`
+container on Helius (see `helius-run-fixbranch-tests.sh` in the session
+scratch): it installs `git patch python3 python3-yaml`, clones the pinned
+Tessel ref, mounts the repo read-only, and runs the full suite there.

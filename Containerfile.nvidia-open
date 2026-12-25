@@ -28,8 +28,8 @@ FROM ${BASE_IMAGE}
 # Re-declare so the pre-FROM default/build-arg value is visible to the LABEL.
 ARG BASE_IMAGE
 ARG FEDORA_VERSION=45
-ARG IMAGE_SOURCE=https://github.com/ZachrielForever/bazzite-tessel
-ARG IMAGE_VENDOR=ZachrielForever
+ARG IMAGE_SOURCE=https://github.com/andy10115/bazzite-tessel
+ARG IMAGE_VENDOR=andy10115
 ARG IMAGE_REPO_BRANCH=main
 ARG TESSEL_COMMIT=unknown
 # Artifact Hub URLs are derived from IMAGE_SOURCE so overriding the source
@@ -70,6 +70,16 @@ COPY system_files/nvidia-open/usr/share/fish/vendor_functions.d/fish_prompt.fish
 # same files from system_files/etc/ — no NVIDIA-only duplicates.
 COPY system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf /etc/environment.d/90-tessel-gtk4-background-effects.conf
 COPY system_files/etc/skel/.config/gtk-4.0/colors.css /etc/skel/.config/gtk-4.0/colors.css
+# Shared default-wallpapers override (fix/bazzite-ification rebrand +
+# cosmetics, user-approved 2026-12-25): drops the dangling Nobara-Hexfield
+# entry; the convergence cube wallpaper is first, Tessel Slate is the fallback.
+COPY system_files/etc/tessel/default-wallpapers /etc/tessel/default-wallpapers
+# Shared Tessel just recipes + verify pins (fix/bazzite-ification,
+# user-approved 2026-12-25): 60-custom.just is the OPTIONAL import slot
+# already declared in the base master justfile, so no base-owned file is
+# modified; provides ujust tessel-about / tessel-verify / tessel-motd.
+COPY system_files/usr/share/ublue-os/just/60-custom.just /usr/share/ublue-os/just/60-custom.just
+COPY system_files/usr/share/tessel/tessel-verify-pins.txt /usr/share/tessel/tessel-verify-pins.txt
 
 # RPMs, the installer, and the shared installer library arrive through
 # read-only context bind mounts, so nothing else from the build context is

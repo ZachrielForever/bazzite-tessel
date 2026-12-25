@@ -1,0 +1,30 @@
+# The wallpaper of a screen whose user has not chosen one, and the login
+# screen's default background (tessel_core::wallpaper, packaging/defaults/README.md).
+# One absolute path per line: a picture, or a KDE wallpaper package folder
+# (<Name>/contents/images/<W>x<H>.<ext>, the picture nearest each screen's shape
+# is shown). The first one installed wins; with none installed, Slate from
+# tessel-wallpapers. Paths must be world-readable: the login screen reads them.
+# This file (/etc/tessel/default-wallpapers) is read instead of
+# /usr/share/tessel/default-wallpapers when present (tessel_core::wallpaper
+# CANDIDATE_LISTS: the first readable list wins).
+#
+# Bazzite-Tessel override (fix/bazzite-ification, 2026-12-25, user-approved
+# visible rebrand + default wallpaper): the upstream list's first entry, a
+# distribution-branding wallpaper from a package that is not installed on
+# Bazzite bases (build-rpms.sh drops the tessel-meta Requires on it), is
+# dangling there and never resolved, so Tessel Slate already won. That entry
+# is dropped here so the effective default list carries no foreign-distro
+# branding and no dangling path.
+#
+# User-approved default (2026-12-25): the Bazzite convergence cube artwork
+# (the same picture the plasmalogin greeter defaults and the Plasma
+# look-and-feel use) becomes the first entry. PNG is chosen for decoder
+# compatibility in tessel_core::wallpaper (CANDIDATE_IMAGES includes "png");
+# the file is verified present in the pinned base bazzite-dx:45.20261221
+# @ sha256:f70cbb04cdf69389063ef492c1cacfc8cfab58e01b7c4b0658bdf1a10c203284.
+# Tessel Slate stays as the second/fallback entry.
+
+# Bazzite convergence cube (base-image artwork; user-approved default).
+/usr/share/wallpapers/convergence.png
+# Tessel's own Slate, from tessel-wallpapers (fallback).
+/usr/share/wallpapers/tessel/slate-3840x2160.png

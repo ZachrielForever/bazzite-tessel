@@ -2,3 +2,6 @@
 1c9e718e5f18dc92f1ff1fa11e468e20eb80fcec74723947a5da86093ea74cdd  components/dock/tests/e_headless.rs
 b174fcaddf14fa4f0d2dd49b359677ebe0ae7eff2a7c02a9a1d86b22613c2595  crates/core/src/lib.rs
 a8f7c2e106a20c181f6d977e1ddbd608795a1ed6a49ab44e43633d66d4149864  crates/core/src/startup.rs
+159672b1b81b1aed240636e751d5f6fbf96fb7f6bb05e753f87569a71a84ec5b  components/dock/src/ui/surface/groups.rs
+e33a8e4d91f3444e5cb44e849393a9dc4ab8ce9b5f127d25f254eff73f0c4879  components/dock/src/app/tessel-dock-app-menu.svg
+36906dbf740878cd869adb0d349201ab44bf5dcae92a1b1adf81f61b96f132a1  components/dock/src/app/tessel-dock-app-menu-on-light.svg

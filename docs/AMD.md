@@ -55,11 +55,11 @@ preserved.
   lacks one of those components, the build stops with guidance instead of
   silently producing an image without the gaming track.
 
-## Greeter branding (plasmalogin revert, user-approved 2026-12-25)
+## Greeter branding (plasmalogin revert, user-approved 2026-12-25; wallpaper repoint fix/bazzite-ification 2026-12-25)
 
 - The plasmalogin greeter defaults payload **is shared to AMD**:
   `system_files/amd/usr/lib/plasmalogin/defaults.conf` is a byte-identical,
-  hash-pinned copy (sha256 `0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3`)
+  hash-pinned copy (sha256 `8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1`)
   of the canonical `system_files/nvidia-open/usr/lib/plasmalogin/defaults.conf`;
   a test locks the two copies byte-identical so they cannot silently diverge.
   `Containerfile.amd` copies it to `/usr/lib/plasmalogin/defaults.conf` and the
@@ -67,17 +67,21 @@ preserved.
   (plasmalogin 6.8.3 reads `WallpaperPluginId`, not the legacy `WallpaperPlugin`
   key) fail-closed. Both bases ship **no** `defaults.conf` — the file comes
   entirely from the variant overlay on both variants.
-- **Open gate — wallpaper symlinks**: the shared `defaults.conf` references
-  `file:///usr/share/backgrounds/default.jxl`. On the AMD base those symlinks
-  are created by package scriptlets during the main transaction pointing at
-  F45 artwork (`./f45/default/f45-01-day.jxl` / `f45-01-night.jxl`), while the
-  NVIDIA installer re-points them at `/usr/share/wallpapers/convergence.jxl`
-  (artwork present and hash-identical on both bases). Re-pointing the AMD
-  symlinks is a base-state modification, not a clean payload share, so it is
-  an **explicit open gate** (`greeter-branding-wallpaper-symlinks` in
-  `variants/amd.json`): until a maintainer decides, the AMD greeter shows the
-  F45 day wallpaper via the shared `defaults.conf` instead of the NVIDIA
-  convergence artwork. Greeter branding is not silently dropped.
+- **Wallpaper repoint (fix/bazzite-ification, 2026-12-25) — RESOLVED in payload**:
+  the shared `defaults.conf` now points `Image=`/`PreviewImage=` directly at
+  `file:///usr/share/wallpapers/convergence.jxl` (sha256
+  `c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83`), which
+  probe evidence shows present on the 45.20261125 AMD base, the approved
+  45.20261221 AMD base, and the nvidia-open image. The previous reference,
+  `file:///usr/share/backgrounds/default.jxl`, exists on **neither** AMD base
+  (probe: `find /usr/share -name 'default*.jxl'` returns nothing;
+  `desktop-backgrounds-compat` is not installed on either base) — this corrects
+  the earlier gate text claiming AMD base package scriptlets create those
+  symlinks. The NVIDIA installer still restores the `default.jxl` /
+  `default-dark.jxl` symlinks on its own base for base-state fidelity; the
+  greeter no longer depends on them on either variant. Still open: no image
+  containing the repointed defaults has been built on this branch and no
+  greeter render has been visually validated (gate `greeter-branding-wallpaper`).
 - **Known inert base leftover (not deleted)**: both bases ship an unowned
   `/usr/lib/sddm/sddm.conf.d/holo.conf` (`[Autologin] Relogin=true
   Session=gamescope-session-ogui-steam.desktop`). With plasmalogin as the DM
@@ -165,17 +169,136 @@ fail-loud via `scripts/select-variant.py amd --require-publishable`:
    remains the base's plasmalogin (asserted fail-loud), but the chosen base
    must still ship steam/gamescope and the Deck session helpers; those
    installer gates remain fail-loud.
-2b. **greeter-branding-wallpaper-symlinks** — the shared plasmalogin
-   `defaults.conf` references `/usr/share/backgrounds/default.jxl`, which on
-   the AMD base points at F45 artwork while NVIDIA re-points it at
-   `convergence.jxl`; re-pointing is a base-state modification requiring a
-   separate maintainer decision (see the branding section above).
 3. **gnome-desktop-option** — pre-matrix GNOME matrix not exposed; maintainer
    decision.
-4. **licensing** — mixed Apache-2.0/GPL-3.0 payload vs inherited label.
-5. **chunkah-rechunk** — legacy OSTree label handling before publish.
-6. **hardware-validation** — no desktop/hardware/gaming validation has occurred.
-7. **publish-path-unexercised** — the variant publish flow has never run.
+4. **greeter-branding-wallpaper** — the shared `defaults.conf` was repointed
+   (fix/bazzite-ification) from `/usr/share/backgrounds/default.jxl` (exists on
+   neither AMD base — probe-corrected) directly at
+   `/usr/share/wallpapers/convergence.jxl`; still open because no image
+   containing the repointed defaults has been built on this branch and no
+   greeter render has been visually validated.
+5. **licensing** — mixed Apache-2.0/GPL-3.0 payload vs inherited label.
+6. **return-to-gamemode-entry-pulled** — the "Return to Gaming Mode" desktop
+   entry is pulled from the AMD image until Big Picture Mode work resumes
+   (user decision 2026-12-25; BPM deferred). The helper binary and
+   default-session unit remain; the steamos-manager root-daemon startup
+   failure (amd-gamemode-failure-chain.md) is unfixed and out of scope while
+   BPM is deferred.
+7. **chunkah-rechunk** — legacy OSTree label handling before publish.
+8. **hardware-validation** — no desktop/hardware/gaming validation has occurred.
+9. **publish-path-unexercised** — the variant publish flow has never run.
+
+## Fish vendor greeting/prompt (AMD branding share, fix/bazzite-ification 2026-12-25)
+
+The approved AMD base **45.20261221 ships Bazzite's `fish_greeting.fish` and
+`fish_prompt.fish` natively** in `/usr/share/fish/vendor_functions.d/`
+(probe-verified: unowned base files, sha256
+`0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14` and
+`ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f` — byte-identical
+to the nvidia-open overlay copies). The AMD installer therefore **verifies
+presence + exact hash fail-closed** instead of copying: on any base that does
+not ship them the build stops loudly. (The older 45.20261125 base did not ship
+them; fish also moved 4.6.0 → 4.9.3 between the two bases.) The greeting calls
+`/usr/libexec/ublue-motd` when present (it exists on both bases), so the MOTD
+shows on fish startup.
+
+## Image identity (fix/bazzite-ification 2026-12-25) — CONFIRMED STRINGS (user decision 2026-12-25)
+
+Both variant installers now call the shared `tessel_image_identity` (in
+`scripts/lib/tessel-common.sh`), which regenerates
+`/usr/share/ublue-os/image-info.json` and the identifying `/usr/lib/os-release`
+fields, mirroring upstream Bazzite's `build_files/image-info.sh`. **Confirmed
+strings (user decision 2026-12-25 — shared-project branding chosen over the
+personal namespace):**
+
+- `image-name` = `bazzite-tessel-<variant>` (`amd` / `nvidia-open`)
+- `image-vendor` = `andy10115` (shared-project branding; the user chose it
+  over the personal `zachrielforever` namespace)
+- `image-ref` = `ostree-image-signed:docker://ghcr.io/andy10115/bazzite-tessel-<variant>`
+  (records the project's canonical registry namespace; it does NOT decide the
+  delivery method for any given machine — local containers-storage /
+  oci-archive transfer remains a separate decision)
+- `image-tag`/`image-branch` = `stable` (matches the user's `lorica:stable` pattern)
+- `version` = the **base** version (base date, e.g. `45.20261221`), read from
+  the base image-info.json
+- `version-pretty` = `Bazzite Tessel <variant> (F<version>)`
+- `tessel-commit` = the built RPM set commit (additive traceability field)
+
+Safety carve-outs: os-release `ID`, `ID_LIKE`, `VERSION_ID`, `VERSION`, `NAME`,
+`CPE_NAME`, `ANSI_COLOR`, `LOGO`, `HOME_URL` and all other fields stay
+byte-identical to the base; only `VARIANT_ID`, `IMAGE_ID`, `BUILD_ID`,
+`BOOTLOADER_NAME`, `OSTREE_VERSION`, `PRETTY_NAME` are rewritten (guarded
+exactly-one-match, quoting style preserved, fail-closed, atomic — no writes
+before all validation passes). Rationale: `ID`/`VERSION_ID` feed dnf repo
+variables, grub EFIDIR and vendor tooling; the MOTD reads image-info.json
+(`/etc/profile.d/user-motd.sh` + `/usr/share/ublue-os/motd/env.sh`) so it shows
+this project's identity afterwards; uupd derives the image ref from
+`bootc status`, not image-info.json. Behavioral fixtures execute the real
+PYIDENTITY block against temp files (tests/test_amd.py).
+
+## Tessel just recipes (ujust) — user-approved 2026-12-25
+
+Three minimal recipes ship as `/usr/share/ublue-os/just/60-custom.just` — the
+**optional import slot already declared in the base master justfile**
+(`import? "/usr/share/ublue-os/just/60-custom.just"`), so no base-owned file
+is modified and the recipes appear in `ujust --list` automatically:
+
+- `ujust tessel-about` — print the image identity (image-info.json + the
+  identifying os-release fields + the built Tessel commit)
+- `ujust tessel-verify` — re-verify the shared payload hash pins on the
+  booted system (pins ship in `/usr/share/tessel/tessel-verify-pins.txt`;
+  any mismatch or missing file fails loudly)
+- `ujust tessel-motd` — render the login MOTD on demand (same renderer
+  `/etc/profile.d/user-motd.sh` uses at login)
+
+Both files are shared payloads (`system_files/usr/...`, copied by both
+variant Containerfiles and listed in both variants' `shared_payloads`).
+Each recipe honors a `TESSEL_*` environment override defaulting to the
+standard path (following the base MOTD `MOTD_IMAGE_INFO_FILE` convention) so
+the behavioral fixtures in tests/test_variants.py execute the real recipe
+bodies against temp trees. Plymouth stays on the base Bazzite `bgrt` theme
+(user decision 2026-12-25: no custom theme).
+
+## SELinux verification (fix/bazzite-ification 2026-12-25)
+
+Container probes (`matchpathcon` against the image policy, old target image)
+show every new `/etc` payload file maps to **`etc_t`** — identical to base
+`/etc` files (`/etc/fish/config.fish`, `/etc/distrobox/distrobox.ini`,
+`/etc/motd`, `/etc/plasmalogin.conf`): `environment.d/90-tessel-…conf`,
+`skel/.config/gtk-4.0/colors.css`, `tessel/displays/cfg.yaml`,
+`xdg/xdg-desktop-portal-tessel/config`, `environment`, `pam.d/passwd`,
+`security/limits.d/10-gamemode.conf`. `/etc/greetd/config.toml` maps to
+**`xdm_etc_t`** per the greetd-selinux module's file_contexts — correct for
+greetd config. **No wrong labels found; no policy fix shipped.** Booted-system
+confirmation remains a user-run check (see docs/TESTING.md): `ls -Z` on the
+booted system must show the same labels, because OCI layers carry no xattrs
+and labels are applied at deployment checkout.
+
+## Polkit take-ownership rule — investigated, NO change required (fix/bazzite-ification 2026-12-25)
+
+The earlier audit claim that `50-tessel-take-ownership.rules` grants
+take-ownership "without inspecting the helper's exit status" was **incorrect**
+and is corrected here. Authoritative in-image evidence (`man polkit`,
+polkit-127-5.fc45): `polkit.spawn()` **throws an exception when the helper
+does not exit with code 0** ("If an error occurs or the helper doesn't exit
+normally with exit code 0, an exception is thrown"), and the man page's own
+example uses exactly this try/spawn→YES/catch pattern to enforce an exit-code
+verdict. The rule's `catch (error) { return polkit.Result.NOT_HANDLED; }`
+therefore already enforces `/usr/lib/tessel/tessel-take-ownership-check`'s
+verdict (exit 0 only for removable-media mounts under `/run/media/<user>/` or
+`/media/<user>/`; exit 1 for `/`, `/home`, `/boot`, unmounted, unknown).
+NOT_HANDLED falls back to the udisks2 policy defaults
+(`org.freedesktop.UDisks2.policy`: `allow_any=auth_admin`,
+`allow_inactive=auth_admin`, `allow_active=auth_admin_keep`) — i.e. the normal
+admin prompt. The mount-point restrictions **are** enforced; the rule is
+wheel-gated (local + active + `wheel`) and fail-closed (spawn timeout →
+exception → NOT_HANDLED). **No patch and no shadow rule shipped.** (Mechanism
+note: the file is `tessel-files` RPM payload from upstream
+`packaging/defaults/`; any future change would go through the
+`scripts/patches/<variant>/` manifest-verified patch framework, not an
+`/etc/polkit-1/rules.d` shadow rule — `man polkit` documents that rules are
+evaluated in filename sort order across `/etc`, `/run`, `/usr/local/share`,
+`/usr/share` rules.d, first returned value wins.)
 
 ## Verification
 

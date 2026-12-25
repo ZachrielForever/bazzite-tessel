@@ -1,9 +1,0 @@
-[Desktop Entry]
-Name=Return to Gaming Mode
-Comment=Return to the Bazzite Steam Game Mode
-Exec=/usr/libexec/bazzite-tessel-return-to-gamemode
-Icon=steam
-Type=Application
-Terminal=false
-Categories=Game;
-OnlyShowIn=Tessel;

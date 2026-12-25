@@ -32,7 +32,7 @@ SHARED_PATCH_DIR = ROOT / "scripts/patches/background-effects"
 
 BAZZITE_MARK_SHA256 = "7996f592b8a943114314c15f92bdffacf245a2dc201d525244dcb0a4ad2238d9"
 BAZZITE_LOGO_PNG_SHA256 = "985a91e2b98f0d82958eb1846ae8d22e9dfd18efc52e32ad85453d06cff8d06d"
-PLASMALOGIN_DEFAULTS_SHA256 = "0d92c8a2a20845d34503008b68301b54431e55b327a1676f1c96728c056082f3"
+PLASMALOGIN_DEFAULTS_SHA256 = "8c4309ae90fd6d4955cef916178909b1a0d11b6b77b6d06544576951b023c7b1"
 FISH_GREETING_SHA256 = "0926da05c0868397f800f50a99e672a52afa22c54b1d633844e43943d694ac14"
 FISH_PROMPT_SHA256 = "ea0e701c6aea83ff1fccd4b57a1df976cbab7aa4aff031815698b9df5f98536f"
 DX_CONVERGENCE_SHA256 = "c30e7061f6667cffeb2266f0b7e17e92bb19453952883135861eada001f2bd83"
@@ -196,7 +196,11 @@ class NvidiaOverlayTests(unittest.TestCase):
             "core-graphics-override.patch",
             "dock-background-effect-startup.patch",
             "shell-background-effect-startup.patch",
+            "rebrand-dock-mark.patch",
+            "rebrand-layout-marks.patch",
             "validated-shell.sha256",
+            "validated-settings.sha256",
+            "validated-welcome.sha256",
         ]
         for name in symlinked:
             with self.subTest(file=name):
@@ -219,15 +223,27 @@ class NvidiaOverlayTests(unittest.TestCase):
                 "core-graphics-override.patch",
                 "dock-background-effect-startup.patch",
                 "dock-system-icon-dir.patch",
+                "rebrand-dock-mark.patch",
             ],
         )
         self.assertEqual(components["dock"]["commit"], "972d61e327d5835ec568eb7b93fb1836a1c5cea1")
+        # fix/bazzite-ification rebrand (2026-12-25): settings + welcome join the
+        # patched component set with the shared layout-mark patch.
+        for component, commit in (
+            ("settings", "349964dc9e1c5d4555db50162e9d4cdd33237409"),
+            ("welcome", "d55392dbbc8ee684247bb1057a978ce1654c7b96"),
+        ):
+            with self.subTest(component=component):
+                self.assertEqual(components[component]["patches"], ["rebrand-layout-marks.patch"])
+                self.assertEqual(components[component]["commit"], commit)
+                self.assertEqual(components[component]["spec"], f"tessel-{component}.spec")
+                self.assertEqual(components[component]["validated"], f"validated-{component}.sha256")
 
     def test_validated_dock_includes_groups_rs(self):
         content = (NVIDIA_PATCH_DIR / "validated-dock.sha256").read_text()
         self.assertIn("components/dock/src/ui/surface/groups.rs", content)
         lines = [l for l in content.strip().splitlines() if l]
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 7)
 
     def test_dock_system_icon_patch_is_real_file(self):
         patch = NVIDIA_PATCH_DIR / "dock-system-icon-dir.patch"
@@ -243,7 +259,7 @@ class NvidiaOverlayTests(unittest.TestCase):
         shared_config = json.loads((SHARED_PATCH_DIR / "components.json").read_text())
         dock_patches = shared_config["components"]["dock"]["patches"]
         self.assertNotIn("dock-system-icon-dir.patch", dock_patches)
-        self.assertEqual(len(dock_patches), 2)
+        self.assertEqual(len(dock_patches), 3)
 
 
 class NvidiaWrapperTests(unittest.TestCase):
@@ -375,7 +391,11 @@ class NvidiaInstallerTests(unittest.TestCase):
         self.assertNotIn("GTK4_HASHES", INSTALL_NVIDIA)
         self.assertNotIn("Missing GTK4 fix payload", INSTALL_NVIDIA)
 
-    def test_runtime_tty_motd_and_image_metadata_are_not_modified(self):
+    def test_runtime_tty_motd_files_untouched_identity_via_shared_lib(self):
+        """fix/bazzite-ification (2026-12-25): image identity IS now regenerated
+        (guarded, via the shared lib tessel_image_identity) — superseding the
+        earlier metadata deferral for the identifying fields only — while the
+        TTY/MOTD runtime files remain untouched."""
         runtime = INSTALL_NVIDIA + "\n" + CONTAINERFILE_NVIDIA
         for forbidden in (
             "/etc/issue",
@@ -386,8 +406,14 @@ class NvidiaInstallerTests(unittest.TestCase):
             "getty@",
         ):
             self.assertNotIn(forbidden, runtime)
-        for line in runtime.splitlines():
-            if "image-info.json" in line:
+        # Identity regeneration happens through the shared library call.
+        self.assertIn('tessel_image_identity "nvidia-open" "$built_commit"', runtime)
+        self.assertIn("tessel_image_identity() {", LIB)
+        self.assertIn("<<'PYIDENTITY'", LIB)
+        # The installer itself only READS the base metadata JSON (evidence);
+        # comment lines are exempt.
+        for line in INSTALL_NVIDIA.splitlines():
+            if "image-info.json" in line and not line.strip().startswith("#"):
                 self.assertTrue(
                     any(read in line for read in ("[[ -f ", "log ", "sha256sum ")),
                     f"unexpected image-info operation: {line}",
@@ -576,8 +602,8 @@ class NvidiaAssetTests(unittest.TestCase):
             "WallpaperPluginId=org.kde.image\n"
             "\n"
             "[Greeter][Wallpaper][org.kde.image][General]\n"
-            "Image=file:///usr/share/backgrounds/default.jxl\n"
-            "PreviewImage=file:///usr/share/backgrounds/default.jxl\n"
+            "Image=file:///usr/share/wallpapers/convergence.jxl\n"
+            "PreviewImage=file:///usr/share/wallpapers/convergence.jxl\n"
         )
         self.assertEqual(path.read_text(), expected)
         self.assertNotIn("\nWallpaperPlugin=", path.read_text())
@@ -648,7 +674,17 @@ class NvidiaVariantTests(unittest.TestCase):
     def test_shared_payloads_declared(self):
         self.assertEqual(
             sorted(self.variant["shared_payloads"]),
-            sorted([GTK4_ENV_CONF_REL, GTK4_COLORS_CSS_REL]),
+            sorted([
+                GTK4_ENV_CONF_REL,
+                GTK4_COLORS_CSS_REL,
+                # fix/bazzite-ification rebrand (2026-12-25): shared
+                # default-wallpapers override (dangling branding entry dropped).
+                "system_files/etc/tessel/default-wallpapers",
+                # fix/bazzite-ification (2026-12-25): shared just recipes +
+                # verify pins (ujust tessel-about / tessel-verify / tessel-motd).
+                "system_files/usr/share/ublue-os/just/60-custom.just",
+                "system_files/usr/share/tessel/tessel-verify-pins.txt",
+            ]),
         )
 
     def test_open_gates_declared(self):
