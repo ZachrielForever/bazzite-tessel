@@ -1,0 +1,36 @@
+{
+  "variant": "nvidia-open",
+  "description": "Bazzite dx-nvidia (KDE) derivative with Tessel Desktop: dock/login/shell visuals, new-user fish default, OCI metadata. Desktop-only; GameMode/gamescope suppressed per user request (NVIDIA driver issues) with base gaming packages preserved byte-unchanged. Shared GTK4 background-effects fix inherited from the shared core.",
+  "base_image": "ghcr.io/ublue-os/bazzite-dx-nvidia@sha256:809a5effbc0135066f0abf05d8d289b8f69577d9cb21e7bf1455fa6f083fa418",
+  "base_image_status": "pinned-verified",
+  "base_desktop": "kde",
+  "containerfile": "Containerfile.nvidia-open",
+  "installer": "scripts/install-tessel-nvidia-open.sh",
+  "build_wrapper": "scripts/build-rpms-nvidia-open.sh",
+  "patch_manifest": "scripts/patches/nvidia-open",
+  "workflow": ".github/workflows/build-nvidia-open.yml",
+  "system_files_allowlist": [
+    "system_files/nvidia-open/usr/share/tessel/dock/icons/tessel-dock-app-menu.svg",
+    "system_files/nvidia-open/usr/share/tessel/dock/icons/tessel-dock-app-menu-on-light.svg",
+    "system_files/nvidia-open/usr/lib/plasmalogin/defaults.conf",
+    "system_files/nvidia-open/usr/share/fish/vendor_functions.d/fish_greeting.fish",
+    "system_files/nvidia-open/usr/share/fish/vendor_functions.d/fish_prompt.fish"
+  ],
+  "shared_payloads": [
+    "system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf",
+    "system_files/etc/skel/.config/gtk-4.0/colors.css"
+  ],
+  "tessel_ref": "5d36a30686be00f3404bf004bde354a5a0107844",
+  "gaming_policy": "suppressed-per-user-request-base-unchanged",
+  "desktop_only": true,
+  "hardwareValidated": false,
+  "open_gates": [
+    "licensing: the built image inherits org.opencontainers.image.licenses=Apache-2.0 from the base even though Containerfile.nvidia-open omits the label; the payload mixes Apache-2.0 (Bazzite) and GPL-3.0-or-later (Tessel). Explicit maintainer decision and label correction required before publication. Do not guess an SPDX expression.",
+    "chunkah-rechunk: the image inherits a stale rpmostree.inputhash label from the base; a chunkah rechunk is required before any publish to clear legacy OSTree metadata labels.",
+    "plasmalogin-visual-validation: the corrected greeter defaults (WallpaperPluginId key) and wallpaper symlinks are statically confirmed against KDE 6.8.3 and the exact base tag, but no image containing them has been built and no greeter render has been visually validated; the exact DNF transaction that removed the base files remains unlogged.",
+    "gamemode-suppression-scope: GameMode/gamescope are suppressed per user request (NVIDIA driver issues) by adding no gaming integration and preserving base gaming packages byte-unchanged. Whether base-shipped GameMode should be actively masked on NVIDIA is an open maintainer question — NOT implemented (no fabrication).",
+    "desktop-hardware-validation: no desktop session, hardware, GPU, display, input, audio, gaming, or visual validation has occurred. Build + lint + inspection success is not desktop or hardware validation.",
+    "existing-users-colors-css: already-deployed users keep their old skel copy of gtk-4.0/colors.css and are not updated by the image; they must run touch ~/.config/gtk-4.0/colors.css manually. New accounts get it via /etc/skel.",
+    "publish-path-unexercised: the variant publish flow (immutable push, Cosign sign/verify, moving-tag promotion) is drafted but has never run; first use requires maintainer supervision."
+  ]
+}

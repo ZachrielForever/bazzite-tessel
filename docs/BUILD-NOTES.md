@@ -1,5 +1,13 @@
 # Build bring-up notes
 
+> **Variant matrix note:** these are historical bring-up notes for the
+> original single-variant Deck build (now the **`amd` variant** — see
+> [VARIANTS.md](VARIANTS.md) and [AMD.md](AMD.md)). The workflow references
+> below (`build.yml`, push-to-main publish, `rpm_reuse_run_id`) describe the
+> pre-matrix flow; the current flows are `build-shared-rpms.yml` (RPM artifact
+> built once per dispatch) + `build-amd.yml` / `build-nvidia-open.yml`
+> (PR verify only, manual-dispatch builds, gated publish).
+
 First fully successful integration run: [GitHub Actions build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403), integration commit `e9da05ad4f0c0fc7a647e2fbcc8891f071172b50`. Both images passed build, bootc/package/session checks, registry upload, Cosign signing and verification, and digest-preserving promotion to `:experimental`. Physical hardware testing has not started.
 
 ## Verified so far
@@ -18,7 +26,7 @@ First fully successful integration run: [GitHub Actions build #8](https://github
 
 - Local static validation passed for workflow YAML, every embedded Bash run step, both build scripts and the Game Mode bridge. Fixture checks (not live Bazzite sessions) exercised updating both SteamOS Manager TOML defaults, relocating only new vendor accounts, and the bridge's dispatch, native-first sequencing, no exit on failure, and rejection of an unrelated process.
 
-The fixture checks are committed in [tests/test_integration.py](../tests/test_integration.py). To reproduce them on Linux from the repository root, run `python3 -m unittest discover -s tests -v`. They use temporary directories and mock commands, not the host's RPM database or graphical session.
+The fixture checks are committed in [tests/test_amd.py](../tests/test_amd.py) (evolved from the pre-matrix `tests/test_integration.py`). To reproduce them on Linux from the repository root, run `python3 -m unittest discover -s tests -v`. They use temporary directories and mock commands, not the host's RPM database or graphical session.
 
 ## Interim background-effect fixes
 

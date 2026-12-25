@@ -1,5 +1,17 @@
 # Bazzite Tessel - build and integration guide
 
+> **Variant matrix note:** this guide describes the original single-variant
+> Deck build, which is now the **`amd` variant** of the [variant
+> matrix](VARIANTS.md) (`Containerfile.amd`, `scripts/install-tessel-amd.sh`,
+> `.github/workflows/build-amd.yml`; the old `Containerfile`,
+> `scripts/install-tessel.sh`, and `.github/workflows/build.yml` were replaced
+> by the variant-matrix layout). The second variant is **`nvidia-open`**
+> ([docs/NVIDIA-OPEN.md](NVIDIA-OPEN.md)). RPM builds happen once in
+> `build-shared-rpms.yml`; variant workflows consume the artifact. See
+> [VARIANTS.md](VARIANTS.md) for the current model, branch policy, and open
+> gates. The process details below remain accurate for the AMD variant
+> lineage.
+
 Community experiment, not an official Bazzite or Nobara image.
 
 This is deliberately a thin derivative of the official Bazzite Deck images (Fedora 45). Match the desktop already installed on the target machine. KDE is the default for this experiment; there is also a GNOME option. No Bazzite fork, kernel rebuild, replacement Mesa, separate updater, or persistent Nobara repository.

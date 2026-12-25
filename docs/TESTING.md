@@ -1,5 +1,13 @@
 # First rebase and session test
 
+> **Variant matrix note:** this checklist targets the **`amd` variant**
+> (gaming track included — Game Mode ↔ Tessel session switching). The
+> **`nvidia-open` variant** is desktop-only (GameMode suppressed per user
+> request); for it, skip the Game Mode / Return to Gaming Mode items and
+> validate the desktop session, visuals, and the shared GTK4 fix instead. See
+> [VARIANTS.md](VARIANTS.md), [AMD.md](AMD.md), and
+> [NVIDIA-OPEN.md](NVIDIA-OPEN.md).
+
 **Do not run these commands until the chosen image variant has completed successfully, its package is public, and you have independently verified the exact signed digest using the README.** Use a spare Bazzite installation if available.
 
 ## Before rebasing

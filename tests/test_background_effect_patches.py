@@ -24,7 +24,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 PATCH_DIR = ROOT / "scripts/patches/background-effects"
 BUILD_SCRIPT = (ROOT / "scripts/build-rpms.sh").read_text()
-WORKFLOW = (ROOT / ".github/workflows/build.yml").read_text()
+WORKFLOW = (ROOT / ".github/workflows/build-shared-rpms.yml").read_text()
 POST_BUILD_MARKER = "python3 - \"$TESSEL_PATCH_DIR/components.json\" \"${rpms[@]}\" <<'PY'\n"
 POST_BUILD = BUILD_SCRIPT.split(POST_BUILD_MARKER, 1)[1].split("\nPY\nfor package", 1)[0]
 CONFIG = json.loads((PATCH_DIR / "components.json").read_text())["components"]
@@ -192,14 +192,17 @@ class PatchInputTests(unittest.TestCase):
         self.assertIn('mapfile -t patch_components', BUILD_SCRIPT)
         self.assertIn('Configured downstream components missing from RPM output', BUILD_SCRIPT)
         self.assertIn('-v "$PWD/scripts/patches:/build-patches:ro"', WORKFLOW)
-        self.assertIn('contents/scripts/patches/background-effects/SHA256SUMS?ref=$head', WORKFLOW)
-        self.assertIn('git hash-object scripts/patches/background-effects/SHA256SUMS', WORKFLOW)
-        self.assertIn('Downstream patch inputs changed; run a fresh compile instead.', WORKFLOW)
+        self.assertIn('-v "$PWD/scripts/build-rpms.sh:/build-rpms-shared.sh:ro"', WORKFLOW)
+        self.assertIn('scripts/build-rpms-$VARIANT.sh:/build-rpms.sh:ro', WORKFLOW)
+        self.assertIn('(cd scripts/patches/background-effects && sha256sum --strict -c SHA256SUMS)', WORKFLOW)
+        self.assertIn('git hash-object "$f"', WORKFLOW)
+        self.assertIn('output/builder-blobs.txt', WORKFLOW)
         self.assertIn('python3 -m unittest discover -s tests -v', WORKFLOW)
-        self.assertIn('sudo apt-get install -y patch', WORKFLOW)
+        self.assertIn('sudo apt-get install -y jq patch', WORKFLOW)
         self.assertIn('git clone --quiet https://github.com/GloriousEggroll/tessel-desktop.git', WORKFLOW)
         self.assertIn('TESSEL_SOURCE_REPO="$RUNNER_TEMP/tessel-desktop"', WORKFLOW)
-        self.assertIn("TESSEL_SPEC_REF: ${{ inputs.tessel_ref || 'main' }}", WORKFLOW)
+        self.assertIn("TESSEL_SPEC_REF: ${{ env.TESSEL_REF }}", WORKFLOW)
+        self.assertIn('python3 scripts/check-scope.py shared', WORKFLOW)
 
 
 class PostBuildTests(unittest.TestCase):

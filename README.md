@@ -1,5 +1,18 @@
 # Bazzite Tessel
 
+An experimental, unofficial Tessel desktop image based on Bazzite (Fedora 45).
+
+> **Variant matrix (current layout):** this repository now builds two variant
+> images from one shared core — **`amd`** (Bazzite AMD/Deck lineage, gaming
+> track included; evolved from the original Deck build described below) and
+> **`nvidia-open`** (pinned Bazzite dx-nvidia, desktop-only, GameMode
+> suppressed per user request). See **[docs/VARIANTS.md](docs/VARIANTS.md)**
+> for the repository model, branch policy, scope classifier, build
+> instructions, and open gates; [docs/AMD.md](docs/AMD.md) and
+> [docs/NVIDIA-OPEN.md](docs/NVIDIA-OPEN.md) for the per-variant details.
+> The rebase instructions below describe the **pre-matrix Deck images**
+> (build #8) and are kept for historical reference.
+
 An experimental, unofficial Tessel desktop image based on Bazzite Deck (Fedora 45). SDDM and Bazzite's gaming stack are retained. The original KDE or GNOME desktop remains available as a fallback.
 
 [Build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403) successfully built, signed and verified both images. The [KDE](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-kde) and [GNOME](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-gnome) packages are public. **Booting and session switching on real hardware are not yet tested.**

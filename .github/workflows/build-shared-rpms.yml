@@ -1,0 +1,221 @@
+name: Build shared Tessel RPM artifact (variant matrix)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      # Shared-scope exact files (must match scripts/check-scope.py EXACT_FILES["shared"])
+      - '.containerignore'
+      - '.gitignore'
+      - '.github/workflows/build-shared-rpms.yml'
+      - 'README.md'
+      - 'docs/BACKGROUND-EFFECTS.md'
+      - 'docs/BUILD-NOTES.md'
+      - 'docs/GUIDE.md'
+      - 'docs/TESTING.md'
+      - 'docs/VARIANTS.md'
+      - 'scripts/build-rpms.sh'
+      - 'scripts/check-scope.py'
+      - 'scripts/lib/tessel-common.sh'
+      - 'scripts/select-variant.py'
+      - 'tests/test_background_effect_patches.py'
+      - 'tests/test_scope_classifier.py'
+      - 'tests/test_variants.py'
+      # Shared-scope directories (must match DIR_PREFIXES["shared"])
+      - 'keys/**'
+      - 'scripts/patches/background-effects/**'
+      - 'system_files/etc/**'
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Variant whose reviewed patch overlay the single shared RPM build uses"
+        required: true
+        type: choice
+        options:
+          - amd
+          - nvidia-open
+      base_ref:
+        description: "Base ref for scope comparison (default: main)"
+        default: main
+        required: true
+        type: string
+
+# Shared-core CI for the variant matrix (docs/VARIANTS.md).
+#
+#   - PRs touching ANY shared path trigger the `verify` job only (scope guard
+#     with scope=shared: variant paths are REJECTED, static checks, patch
+#     manifest verification, full host-independent test suite incl. both
+#     variants' fixture tests). No RPM or image builds run on PRs.
+#   - PURE variant PRs (no shared paths) intentionally do NOT run this
+#     workflow; they run their variant workflow (build-amd.yml /
+#     build-nvidia-open.yml). A MIXED PR triggers this workflow via its shared
+#     paths and the scope guard REJECTS it (rc=1).
+#   - The `rpms` job is manual workflow_dispatch only. It builds the RPM
+#     artifact ONCE per dispatch using the shared build script
+#     (scripts/build-rpms.sh) plus the selected variant's reviewed patch
+#     overlay wrapper — the RPM build logic is shared and never duplicated
+#     across variant workflows. The artifact is uploaded as a workflow
+#     artifact (7-day retention) for the variant workflows to consume; nothing
+#     is pushed to any registry from this workflow.
+#
+# The `paths:` filter above MUST stay in sync with the shared allowlist in
+# scripts/check-scope.py (EXACT_FILES["shared"] + DIR_PREFIXES["shared"]).
+# Regression tests in tests/test_scope_classifier.py enforce this sync.
+permissions:
+  contents: read
+concurrency:
+  group: bazzite-tessel-shared-rpms
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FEDORA_VERSION: "45"
+  # Fixed Tessel source pin — full 40-hex commit, NOT a moving branch/tag.
+  # Changing this pin requires a reviewed file change. No dispatch input
+  # exists to override it.
+  TESSEL_REF: "5d36a30686be00f3404bf004bde354a5a0107844"
+
+jobs:
+  verify:
+    name: Verify shared inputs and scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq patch
+      - name: Validate variant configs
+        run: |
+          set -euo pipefail
+          python3 scripts/select-variant.py amd > /dev/null
+          python3 scripts/select-variant.py nvidia-open > /dev/null
+      - name: Scope guard — reject variant path changes vs PR base (shared scope)
+        env:
+          BASE_REF: ${{ inputs.base_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          base_sha=$(git merge-base HEAD "origin/$BASE_REF")
+          echo "Base SHA: $base_sha (merge-base with origin/$BASE_REF)"
+          echo "Changed files vs base:"
+          git diff --name-only "$base_sha" | tee /tmp/changed-files.txt
+          echo "---"
+          python3 scripts/check-scope.py shared < /tmp/changed-files.txt
+      - name: Verify all patch manifests
+        run: |
+          set -euo pipefail
+          (cd scripts/patches/background-effects && sha256sum --strict -c SHA256SUMS)
+          (cd scripts/patches/amd && sha256sum --strict -c SHA256SUMS)
+          (cd scripts/patches/nvidia-open && sha256sum --strict -c SHA256SUMS)
+      - name: Static checks
+        run: |
+          set -euo pipefail
+          bash -n scripts/build-rpms.sh
+          bash -n scripts/build-rpms-amd.sh
+          bash -n scripts/build-rpms-nvidia-open.sh
+          bash -n scripts/install-tessel-amd.sh
+          bash -n scripts/install-tessel-nvidia-open.sh
+          bash -n scripts/lib/tessel-common.sh
+          bash -n system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode
+          python3 -m py_compile scripts/check-scope.py scripts/select-variant.py
+          python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML OK:', *sorted(glob.glob('.github/workflows/*.yml')))"
+      - name: Run full test suite (shared + both variants)
+        env:
+          TESSEL_SPEC_REF: ${{ env.TESSEL_REF }}
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/GloriousEggroll/tessel-desktop.git "$RUNNER_TEMP/tessel-desktop"
+          git -C "$RUNNER_TEMP/tessel-desktop" checkout --quiet --detach "$TESSEL_SPEC_REF"
+          actual=$(git -C "$RUNNER_TEMP/tessel-desktop" rev-parse HEAD)
+          [[ "$actual" == "$TESSEL_SPEC_REF" ]] || { echo "Tessel checkout mismatch: $actual != $TESSEL_SPEC_REF" >&2; exit 1; }
+          TESSEL_SOURCE_REPO="$RUNNER_TEMP/tessel-desktop" \
+            TESSEL_SPEC_REF="$TESSEL_SPEC_REF" \
+            python3 -m unittest discover -s tests -v
+
+  rpms:
+    name: Build RPM artifact once (dispatch only)
+    needs: verify
+    # Expensive hosted build: workflow_dispatch only, never on pull_request.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      VARIANT: ${{ inputs.variant }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Validate variant selection
+        run: |
+          set -euo pipefail
+          case "$VARIANT" in
+            amd|nvidia-open) ;;
+            *) echo "Unknown variant: $VARIANT" >&2; exit 1 ;;
+          esac
+          python3 scripts/select-variant.py "$VARIANT" > /dev/null
+          test -f "scripts/build-rpms-$VARIANT.sh"
+          echo "Building RPM artifact once for variant: $VARIANT"
+      - name: Make room on disposable runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Build Tessel RPMs once with the variant overlay
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          sudo podman run --rm \
+            -e "FEDORA_VERSION=$FEDORA_VERSION" \
+            -e "TESSEL_REF=$TESSEL_REF" \
+            -e CARGO_BUILD_JOBS=2 \
+            -v "$PWD/scripts/build-rpms-$VARIANT.sh:/build-rpms.sh:ro" \
+            -v "$PWD/scripts/build-rpms.sh:/build-rpms-shared.sh:ro" \
+            -v "$PWD/scripts/patches:/build-patches:ro" \
+            -v "$PWD/output:/out" \
+            registry.fedoraproject.org/fedora:45 /bin/bash /build-rpms.sh
+      - name: Record builder blob provenance
+        run: |
+          set -euo pipefail
+          for f in scripts/build-rpms.sh "scripts/build-rpms-$VARIANT.sh" scripts/lib/tessel-common.sh; do
+            printf '%s  %s\n' "$(git hash-object "$f")" "$f"
+          done > output/builder-blobs.txt
+          cat output/builder-blobs.txt
+      - name: Fix artifact ownership
+        if: always()
+        run: |
+          if [[ -d output ]]; then sudo chown -R "$(id -u):$(id -g)" output; fi
+      - name: Upload RPM build logs and provenance metadata
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tessel-${{ inputs.variant }}-rpm-logs
+          path: |
+            output/logs/
+            output/patch-components.json
+            output/patch-inputs.sha256
+            output/rpm-manifest.txt
+            output/tessel-commit.txt
+            output/builder-blobs.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Fedora 45 binary RPMs and required metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tessel-${{ inputs.variant }}-f45-rpms
+          path: |
+            output/flat/
+            output/rpm-manifest.txt
+            output/tessel-commit.txt
+            output/patch-inputs.sha256
+            output/patch-components.json
+            output/builder-blobs.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

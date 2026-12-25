@@ -1,0 +1,18 @@
+/*
+  Placeholder satisfying the base skel gtk.css line 1 "@import 'colors.css';".
+
+  The pinned base ships /etc/skel/.config/gtk-4.0/gtk.css, whose first line is
+  "@import 'colors.css';", but does not ship colors.css itself. Every GTK4 app
+  therefore logs "No such file or directory" while resolving the import. This
+  minimal valid-CSS placeholder (a comment is valid CSS) satisfies the import.
+
+  SHARED payload: every variant image (amd, nvidia-open) copies this file from
+  system_files/etc/skel/.config/gtk-4.0/ — see docs/VARIANTS.md.
+
+  /etc/skel is copied into the home directory at account-creation time, so NEW
+  users (including VM blueprint users) get this file automatically.
+  Already-deployed users keep their old skel copy and are NOT updated by this
+  image; they would need to run: touch ~/.config/gtk-4.0/colors.css
+
+  The existing skel gtk.css is intentionally NOT modified.
+*/

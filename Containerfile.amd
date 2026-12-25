@@ -1,0 +1,66 @@
+# AMD variant (variant matrix): maintainer-supplied Bazzite AMD base (Deck
+# lineage) + Tessel RPMs + the gaming track (GameMode/gamescope) included.
+#
+# Variant matrix context (docs/VARIANTS.md): this file is the AMD variant
+# adapter; it evolved from the original single-variant Containerfile. Variant
+# differences are explicit config in variants/amd.json:
+#   * gaming_policy "included-required-fail-loud": the Deck gaming/default-
+#     session payloads under system_files/amd/ ARE copied, and
+#     scripts/install-tessel-amd.sh gates the gaming stack fail-loud.
+#   * The proven GTK4 background-effects fix is INHERITED from the shared core:
+#     the /etc/environment.d payload and skel colors.css placeholder are copied
+#     from the SHARED system_files/etc/ tree, and the installer calls the
+#     shared scripts/lib/tessel-common.sh helper (mounted below).
+#
+# BASE IMAGE IS AN EXPLICIT REQUIRED BUILD INPUT. The AMD base digest is
+# UNKNOWN at draft time (docs/VARIANTS.md open gates): there is deliberately
+# NO default here. The build fails if BASE_IMAGE is not supplied; the workflow
+# requires a digest-pinned reference and Cosign-verifies it against
+# keys/bazzite-cosign.pub before building. Never invent a digest.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG FEDORA_VERSION=45
+ARG BASE_DESKTOP=kde
+ARG IMAGE_SOURCE=https://github.com/GloriousEggroll/tessel-desktop
+ARG TESSEL_COMMIT=unknown
+LABEL org.opencontainers.image.title="Bazzite Tessel AMD (experimental)" \
+      org.opencontainers.image.description="Unofficial Bazzite AMD (Deck lineage) derivative with Tessel Desktop; gaming track (GameMode/gamescope) included" \
+      org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      io.bazzite-tessel.variant="amd" \
+      io.bazzite-tessel.upstream-commit="${TESSEL_COMMIT}" \
+      io.bazzite-tessel.base-desktop="${BASE_DESKTOP}"
+
+# Shared GTK4 background-effects fix payloads (session-wide
+# GDK_WAYLAND_DISABLE via systemd environment.d + skel colors.css placeholder).
+# Copied from the SHARED tree so every variant inherits the same proven fix.
+COPY system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf /etc/environment.d/90-tessel-gtk4-background-effects.conf
+COPY system_files/etc/skel/.config/gtk-4.0/colors.css /etc/skel/.config/gtk-4.0/colors.css
+
+# AMD gaming track payloads (Deck/SteamOS session policy): return-to-gamemode
+# bridge, default-session user unit, and the Return to Gaming Mode entry.
+COPY system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode /usr/libexec/bazzite-tessel-return-to-gamemode
+COPY system_files/amd/usr/lib/systemd/user/bazzite-tessel-default-session.service /usr/lib/systemd/user/bazzite-tessel-default-session.service
+COPY system_files/amd/usr/share/applications/bazzite-tessel-return-to-game-mode.desktop /usr/share/applications/bazzite-tessel-return-to-game-mode.desktop
+
+# Greeter branding payload (user-approved 2026-12-25 plasmalogin revert): the
+# plasmalogin greeter defaults (WallpaperPluginId key) so the retained base DM
+# shows the branded greeter configuration. Byte-identical, hash-pinned copy of
+# the canonical file in the nvidia-open variant overlay (divergence between the
+# two copies is test-locked); see variants/amd.json open gates and docs/AMD.md.
+# The wallpaper symlinks themselves are NOT re-pointed on this base (explicit
+# open gate: base-state modification requires separate maintainer approval).
+COPY system_files/amd/usr/lib/plasmalogin/defaults.conf /usr/lib/plasmalogin/defaults.conf
+
+# RPMs, the installer, and the shared installer library arrive through
+# read-only context bind mounts, so nothing else from the build context is
+# persisted into the image layers.
+RUN --mount=type=bind,source=rpms,target=/run/tessel-rpms,ro \
+    --mount=type=bind,source=scripts/install-tessel-amd.sh,target=/run/install-tessel-amd.sh,ro \
+    --mount=type=bind,source=scripts/lib/tessel-common.sh,target=/run/tessel-common.sh,ro \
+    /bin/bash /run/install-tessel-amd.sh "${FEDORA_VERSION}" "${BASE_DESKTOP}"
+
+# Match upstream Bazzite: bootc-native images no longer use ostree container commit.
+RUN --mount=type=tmpfs,target=/run \
+    --network=none \
+    bootc container lint

@@ -1,0 +1,86 @@
+# NVIDIA-open variant (variant matrix): pinned Bazzite dx-nvidia (KDE) base +
+# Tessel RPMs + dock/login/shell visuals + new-user fish default + OCI metadata.
+#
+# Variant matrix context (docs/VARIANTS.md): this file is the nvidia-open
+# variant adapter, evolved from the approved uncommitted NVIDIA-open draft.
+# Variant differences are explicit config in variants/nvidia-open.json:
+#   * gaming_policy "suppressed-per-user-request-base-unchanged" (NVIDIA driver
+#     issues, per user request): no Feral GameMode, no gamescope/Steam package,
+#     unit, wrapper, session-entry or default changes, no autologin/default-
+#     session changes. KDE, the display-manager symlink, /etc login
+#     configuration, and every base gaming package must remain exactly as the
+#     base shipped them. Gaming is suppressed, not disabled.
+#   * The proven GTK4 background-effects fix is INHERITED from the shared core:
+#     the /etc/environment.d payload and skel colors.css placeholder are copied
+#     from the SHARED system_files/etc/ tree (below), and the installer calls
+#     the shared scripts/lib/tessel-common.sh helper (mounted below). There are
+#     NO NVIDIA-only duplicate copies of the fix.
+# Intentional greeter wallpaper and fish vendor payloads live under /usr
+# (NVIDIA-only, hash-checked by scripts/install-tessel-nvidia-open.sh).
+#
+# The base default is the digest-pinned, Cosign-verified Helius comparison
+# base (see keys/bazzite-cosign.pub and .github/workflows/build-nvidia-open.yml
+# for the --new-bundle-format=false verification direction). Do not move this
+# pin without re-verifying the signature.
+ARG BASE_IMAGE=ghcr.io/ublue-os/bazzite-dx-nvidia@sha256:809a5effbc0135066f0abf05d8d289b8f69577d9cb21e7bf1455fa6f083fa418
+FROM ${BASE_IMAGE}
+
+# Re-declare so the pre-FROM default/build-arg value is visible to the LABEL.
+ARG BASE_IMAGE
+ARG FEDORA_VERSION=45
+ARG IMAGE_SOURCE=https://github.com/ZachrielForever/bazzite-tessel
+ARG IMAGE_VENDOR=ZachrielForever
+ARG IMAGE_REPO_BRANCH=main
+ARG TESSEL_COMMIT=unknown
+# Artifact Hub URLs are derived from IMAGE_SOURCE so overriding the source
+# repository also overrides the logo/readme URLs consistently (no stale
+# hardcoded URLs pointing at a different fork).
+ARG ARTIFACTHUB_LOGO_URL=${IMAGE_SOURCE}/raw/${IMAGE_REPO_BRANCH}/repo_content/nvidia-open/logo.png
+ARG ARTIFACTHUB_README_URL=${IMAGE_SOURCE}/raw/${IMAGE_REPO_BRANCH}/docs/NVIDIA-OPEN.md
+LABEL org.opencontainers.image.title="Bazzite Tessel NVIDIA-open (experimental)" \
+      org.opencontainers.image.description="Unofficial Bazzite dx-nvidia (KDE) derivative with Tessel Desktop: dock/login/shell visuals, new-user fish default, OCI metadata. Desktop-only; KDE/login manager/gaming stack preserved; gaming unsupported/untested." \
+      org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.url="${IMAGE_SOURCE}" \
+      org.opencontainers.image.vendor="${IMAGE_VENDOR}" \
+      io.artifacthub.package.logo-url="${ARTIFACTHUB_LOGO_URL}" \
+      io.artifacthub.package.readme-url="${ARTIFACTHUB_README_URL}" \
+      io.bazzite-tessel.variant="nvidia-open" \
+      io.bazzite-tessel.base-image="${BASE_IMAGE}" \
+      io.bazzite-tessel.upstream-commit="${TESSEL_COMMIT}" \
+      io.bazzite-tessel.base-desktop="kde" \
+      io.bazzite-tessel.build-channel="local-proof"
+# org.opencontainers.image.licenses is deliberately omitted: the payload mixes
+# Apache-2.0 (Bazzite) and GPL-3.0-or-later (Tessel); the SPDX expression is a
+# maintainer decision (see variants/nvidia-open.json open_gates and
+# docs/VARIANTS.md).
+
+# Selectively copy ONLY NVIDIA dock, greeter, and fish vendor payloads, plus
+# the SHARED GTK4 background-effects fix payloads. The AMD gaming/default-
+# session system_files tree (system_files/amd/: default-session unit,
+# return-to-gamemode wrapper, applications desktop entry) is deliberately NOT
+# copied: those are AMD-variant SteamOS session policy and are out of scope
+# here (gaming_policy "suppressed-per-user-request-base-unchanged").
+COPY system_files/nvidia-open/usr/share/tessel/dock/icons/ /usr/share/tessel/dock/icons/
+COPY system_files/nvidia-open/usr/lib/plasmalogin/defaults.conf /usr/lib/plasmalogin/defaults.conf
+COPY system_files/nvidia-open/usr/share/fish/vendor_functions.d/fish_greeting.fish /usr/share/fish/vendor_functions.d/fish_greeting.fish
+COPY system_files/nvidia-open/usr/share/fish/vendor_functions.d/fish_prompt.fish /usr/share/fish/vendor_functions.d/fish_prompt.fish
+# GTK4 background-effects fix (SHARED payloads, inherited from the shared
+# core): session-wide GDK_WAYLAND_DISABLE (systemd environment.d) + skel
+# colors.css placeholder for the base gtk.css import. Both variants copy the
+# same files from system_files/etc/ — no NVIDIA-only duplicates.
+COPY system_files/etc/environment.d/90-tessel-gtk4-background-effects.conf /etc/environment.d/90-tessel-gtk4-background-effects.conf
+COPY system_files/etc/skel/.config/gtk-4.0/colors.css /etc/skel/.config/gtk-4.0/colors.css
+
+# RPMs, the installer, and the shared installer library arrive through
+# read-only context bind mounts, so nothing else from the build context is
+# persisted into the image layers.
+RUN --mount=type=bind,source=rpms,target=/run/tessel-rpms,ro \
+    --mount=type=bind,source=scripts/install-tessel-nvidia-open.sh,target=/run/install-tessel-nvidia-open.sh,ro \
+    --mount=type=bind,source=scripts/lib/tessel-common.sh,target=/run/tessel-common.sh,ro \
+    /bin/bash /run/install-tessel-nvidia-open.sh "${FEDORA_VERSION}" "${TESSEL_COMMIT}"
+
+# Final gate, matching upstream Bazzite derivatives: bootc-native lint with
+# no network and a tmpfs /run.
+RUN --mount=type=tmpfs,target=/run \
+    --network=none \
+    bootc container lint

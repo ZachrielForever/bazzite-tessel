@@ -62,13 +62,35 @@ No `Cargo.lock` or `Cargo.toml` changes are included, so the existing vendor loc
 
 ## CI and RPM reuse
 
-The workflow verifies the manifest, installs GNU patch, clones upstream Tessel, and runs the complete source-export suite with `TESSEL_SPEC_REF` matching the requested `TESSEL_REF` (`main` by default) before selecting any reusable RPM build. It mounts `scripts/patches/` read-only at `/build-patches` in the disposable Fedora builder.
+The shared workflow (`build-shared-rpms.yml`) verifies the manifest, installs
+GNU patch, clones upstream Tessel, and runs the complete source-export suite
+with `TESSEL_SPEC_REF` matching the pinned `TESSEL_REF` before any build. It
+mounts `scripts/patches/` read-only at `/build-patches` in the disposable
+Fedora builder and builds the RPM artifact **once per manual dispatch** with
+the selected variant overlay (`variant` input: `amd`/`nvidia-open`); variant
+workflows (`build-amd.yml`, `build-nvidia-open.yml`) consume that artifact via
+a required `rpm_run_id` input and verify its provenance (same repo, same
+commit, shared workflow path, successful dispatch) and content (strict
+checksums, commit pin, patch inputs/components and builder blobs identical to
+the current reviewed files). Pull requests run verification only — no builds,
+no publish.
 
-RPM reuse requires both the previous builder-script blob and the previous patch manifest blob to match the current inputs. A patch-only, helper, configuration, or validated-identity change therefore forces a fresh compile. The build records `patch-inputs.sha256` and `patch-components.json` with its logs.
+In the pre-matrix flow, RPM reuse required the previous builder-script blob
+and patch manifest blob to match; a patch-only, helper, configuration, or
+validated-identity change therefore forced a fresh compile. The variant-matrix
+flow keeps the same fail-closed property structurally: the artifact must match
+the current commit's reviewed inputs byte-for-byte, so any input change
+invalidates older artifacts. The build records `patch-inputs.sha256`,
+`patch-components.json`, and `builder-blobs.txt` with its logs.
 
-Reuse proves identical reviewed scripts and patch inputs, not bit-for-bit reproducibility across the mutable Fedora image tag and live package repositories. Release validation therefore still requires a fresh build.
+Reuse proves identical reviewed scripts and patch inputs, not bit-for-bit
+reproducibility across the mutable Fedora image tag and live package
+repositories. Release validation therefore still requires a fresh build.
 
-The workflow has no `pull_request` trigger. A pushed review branch needs a manual workflow dispatch with `tessel_ref=main` and a blank `rpm_reuse_run_id`. Merging to `main` is a separate publication decision because the main-push workflow builds and promotes signed experimental images.
+All three workflows have `pull_request` triggers scoped to their own paths
+(verification only). Merging to `main` does not publish: publication is a
+separate manual-dispatch decision gated on the variant's open gates (see
+[VARIANTS.md](VARIANTS.md)).
 
 ## Validation
 
@@ -78,7 +100,9 @@ Run the complete suite in an environment with Git and GNU patch (the host-only s
 TESSEL_SOURCE_REPO=/path/to/tessel-desktop TESSEL_SPEC_REF=main \
   python3 -m unittest discover -s tests -v
 bash -n scripts/build-rpms.sh
-bash -n scripts/install-tessel.sh
+bash -n scripts/install-tessel-amd.sh
+bash -n scripts/install-tessel-nvidia-open.sh
+bash -n scripts/lib/tessel-common.sh
 ```
 
 The source-export tests model the real spec/source split, dry-run every patch with GNU `patch -p1`, apply it with `git apply`, check changed-file scope, compare every patched file with its committed manifest-pinned identity, and exercise corrupted-input, changed-pin, duplicate-layout, incomplete-patch, and context-mismatch failures. Initial provenance was compared byte-for-byte with the documented upstream revisions during patch preparation. CI deliberately uses the committed hashes instead of resolving PR-head or local-only objects that a plain upstream clone may not contain.

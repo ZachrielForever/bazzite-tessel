@@ -1,0 +1,104 @@
+diff --git a/components/dock/src/ui/surface/groups.rs b/components/dock/src/ui/surface/groups.rs
+index 5f62073..7289500 100644
+--- a/components/dock/src/ui/surface/groups.rs
++++ b/components/dock/src/ui/surface/groups.rs
+@@ -55,14 +55,18 @@ const MENU_ICONS: [(&str, &[u8]); 2] = [
+ ];
+ 
+ /// The menu icon file for a dark or a light bar: an installed file of the same
+-/// name in `<data_dir>/dock/icons` wins, else the embedded copy is extracted
+-/// to `<runtime_dir>/tessel/dock`.
+-pub fn menu_icon_file(data_dir: &std::path::Path, runtime_dir: &std::path::Path, dark_bar: bool) -> std::path::PathBuf {
++/// name in `<data_dir>/dock/icons` wins, else `<system_dir>/dock/icons`, else
++/// the embedded copy is extracted to `<runtime_dir>/tessel/dock`.
++pub fn menu_icon_file(data_dir: &std::path::Path, system_dir: &std::path::Path, runtime_dir: &std::path::Path, dark_bar: bool) -> std::path::PathBuf {
+     let (name, data) = MENU_ICONS[usize::from(!dark_bar)];
+     let installed = data_dir.join("dock/icons").join(name);
+     if installed.is_file() {
+         return installed;
+     }
++    let system = system_dir.join("dock/icons").join(name);
++    if system.is_file() {
++        return system;
++    }
+     let extracted = runtime_dir.join("tessel/dock").join(name);
+     if std::fs::read(&extracted).ok().as_deref() != Some(data) {
+         let _ = std::fs::create_dir_all(extracted.parent().expect("parent"));
+@@ -71,9 +75,15 @@ pub fn menu_icon_file(data_dir: &std::path::Path, runtime_dir: &std::path::Path,
+     extracted
+ }
+ 
+-/// `menu_icon_file` in the suite data dir (`~/.local/share/tessel`) and `$XDG_RUNTIME_DIR`.
++/// `menu_icon_file` in the suite data dir (`~/.local/share/tessel`), the
++/// root-owned system dir (`/usr/share/tessel`) and `$XDG_RUNTIME_DIR`.
+ pub fn menu_icon_path(dark_bar: bool) -> std::path::PathBuf {
+-    menu_icon_file(&tessel_core::paths::suite_data_dir(), &tessel_core::paths::runtime_dir(), dark_bar)
++    menu_icon_file(
++        &tessel_core::paths::suite_data_dir(),
++        std::path::Path::new("/usr/share/tessel"),
++        &tessel_core::paths::runtime_dir(),
++        dark_bar,
++    )
+ }
+ 
+ impl DockSurface {
+@@ -830,9 +840,9 @@ mod tests {
+     #[test]
+     fn menu_icon_follows_the_bar() {
+         let root = scratch("embedded");
+-        let (data, runtime) = (root.join("data"), root.join("rt"));
+-        let dark = menu_icon_file(&data, &runtime, true);
+-        let light = menu_icon_file(&data, &runtime, false);
++        let (data, system, runtime) = (root.join("data"), root.join("sys"), root.join("rt"));
++        let dark = menu_icon_file(&data, &system, &runtime, true);
++        let light = menu_icon_file(&data, &system, &runtime, false);
+         assert_eq!(dark, runtime.join("tessel/dock/tessel-dock-app-menu.svg"));
+         assert_eq!(light, runtime.join("tessel/dock/tessel-dock-app-menu-on-light.svg"));
+         // Full color, not symbolic: tanzanite with a zircon eye, darker on a light bar.
+@@ -842,7 +852,7 @@ mod tests {
+         assert!(light.contains("#2e37ad") && light.contains("#128cc0"));
+         // A changed extracted copy is written again.
+         std::fs::write(runtime.join("tessel/dock/tessel-dock-app-menu.svg"), "stale").unwrap();
+-        let again = menu_icon_file(&data, &runtime, true);
++        let again = menu_icon_file(&data, &system, &runtime, true);
+         assert_eq!(std::fs::read_to_string(again).unwrap(), dark);
+         let _ = std::fs::remove_dir_all(root);
+     }
+@@ -850,16 +860,33 @@ mod tests {
+     #[test]
+     fn installed_menu_icon_wins() {
+         let root = scratch("installed");
+-        let (data, runtime) = (root.join("data"), root.join("rt"));
++        let (data, system, runtime) = (root.join("data"), root.join("sys"), root.join("rt"));
+         let icons = data.join("dock/icons");
+         std::fs::create_dir_all(&icons).unwrap();
+         std::fs::write(icons.join("tessel-dock-app-menu-on-light.svg"), "<svg/>").unwrap();
+         // The old symbolic name is not honored any more.
+         std::fs::write(icons.join("tessel-dock-app-menu-symbolic.svg"), "<svg/>").unwrap();
+-        assert_eq!(menu_icon_file(&data, &runtime, false), icons.join("tessel-dock-app-menu-on-light.svg"));
+-        assert_eq!(menu_icon_file(&data, &runtime, true), runtime.join("tessel/dock/tessel-dock-app-menu.svg"));
++        assert_eq!(menu_icon_file(&data, &system, &runtime, false), icons.join("tessel-dock-app-menu-on-light.svg"));
++        assert_eq!(menu_icon_file(&data, &system, &runtime, true), runtime.join("tessel/dock/tessel-dock-app-menu.svg"));
++        std::fs::write(icons.join("tessel-dock-app-menu.svg"), "<svg/>").unwrap();
++        assert_eq!(menu_icon_file(&data, &system, &runtime, true), icons.join("tessel-dock-app-menu.svg"));
++        let _ = std::fs::remove_dir_all(root);
++    }
++
++    #[test]
++    fn system_menu_icon_wins_over_embedded_but_not_over_user() {
++        let root = scratch("system");
++        let (data, system, runtime) = (root.join("data"), root.join("sys"), root.join("rt"));
++        let icons = system.join("dock/icons");
++        std::fs::create_dir_all(&icons).unwrap();
+         std::fs::write(icons.join("tessel-dock-app-menu.svg"), "<svg/>").unwrap();
+-        assert_eq!(menu_icon_file(&data, &runtime, true), icons.join("tessel-dock-app-menu.svg"));
++        // The root-owned system icon beats the embedded copy ...
++        assert_eq!(menu_icon_file(&data, &system, &runtime, true), icons.join("tessel-dock-app-menu.svg"));
++        // ... but a user-installed icon still wins over the system one.
++        let user_icons = data.join("dock/icons");
++        std::fs::create_dir_all(&user_icons).unwrap();
++        std::fs::write(user_icons.join("tessel-dock-app-menu.svg"), "<svg/>").unwrap();
++        assert_eq!(menu_icon_file(&data, &system, &runtime, true), user_icons.join("tessel-dock-app-menu.svg"));
+         let _ = std::fs::remove_dir_all(root);
+     }
+ }

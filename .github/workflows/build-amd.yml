@@ -1,0 +1,423 @@
+name: Build Bazzite Tessel AMD (variant matrix)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      # AMD-scope exact files (must match scripts/check-scope.py EXACT_FILES["amd"])
+      - '.github/workflows/build-amd.yml'
+      - 'Containerfile.amd'
+      - 'docs/AMD.md'
+      - 'scripts/build-rpms-amd.sh'
+      - 'scripts/install-tessel-amd.sh'
+      - 'tests/test_amd.py'
+      - 'variants/amd.json'
+      # AMD-scope directories (must match DIR_PREFIXES["amd"])
+      - 'scripts/patches/amd/**'
+      - 'system_files/amd/**'
+  workflow_dispatch:
+    inputs:
+      rpm_run_id:
+        description: "Run ID of a successful build-shared-rpms.yml dispatch that built the tessel-amd-f45-rpms artifact (variant=amd)"
+        required: true
+        type: string
+      base_image:
+        description: "AMD base image, digest-pinned (ghcr.io/...@sha256:...). UNKNOWN at draft time — explicit maintainer input, Cosign-verified before build. Never invent a digest."
+        required: true
+        type: string
+      publish:
+        description: "Publish to GHCR (sign + promote). Blocked fail-loud while variants/amd.json open_gates remain."
+        default: "no"
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+      base_ref:
+        description: "Base ref for scope comparison (default: main)"
+        default: main
+        required: true
+        type: string
+
+# AMD variant CI for the variant matrix (docs/VARIANTS.md). Mirrors
+# build-nvidia-open.yml with AMD paths.
+#
+#   - PRs touching ANY AMD path trigger the `verify` job only (scope guard
+#     with scope=amd: shared and nvidia-open paths are REJECTED in both
+#     directions, static checks, patch manifest verification, full test
+#     suite). No RPM or image builds run on PRs; nothing is published.
+#   - PURE shared or nvidia-open PRs intentionally do NOT run this workflow.
+#     A MIXED PR triggers it via its AMD paths and the scope guard REJECTS it.
+#   - The `image` job is manual workflow_dispatch only. It consumes the RPM
+#     artifact built ONCE by build-shared-rpms.yml (required rpm_run_id input,
+#     provenance- and content-verified) and builds the ...-amd image locally.
+#     The RPM build logic is never duplicated here.
+#   - Publication happens only behind explicit gates: the `publish` input
+#     (default "no") AND variants/amd.json open_gates — the publish steps fail
+#     loudly listing every open gate while any remain. The AMD base image
+#     digest is UNKNOWN at draft time: base_image is a required explicit
+#     input, format-validated and Cosign-verified against
+#     keys/bazzite-cosign.pub. Never invent a digest.
+#
+# The `paths:` filter above MUST stay in sync with the AMD allowlist in
+# scripts/check-scope.py (EXACT_FILES["amd"] + DIR_PREFIXES["amd"]).
+# Regression tests in tests/test_scope_classifier.py enforce this sync.
+permissions:
+  contents: read
+concurrency:
+  group: bazzite-tessel-amd-build
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FEDORA_VERSION: "45"
+  # Fixed Tessel source pin — full 40-hex commit, NOT a moving branch/tag.
+  TESSEL_REF: "5d36a30686be00f3404bf004bde354a5a0107844"
+  VARIANT: "amd"
+
+jobs:
+  verify:
+    name: Verify AMD inputs and scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo jq patch
+      - name: Install Cosign
+        if: github.event_name == 'workflow_dispatch'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.3'
+      - name: Validate variant config
+        run: |
+          set -euo pipefail
+          python3 scripts/select-variant.py "$VARIANT" > /dev/null
+      - name: Verify AMD base image input (dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BASE_IMAGE_INPUT: ${{ inputs.base_image }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_IMAGE_INPUT" =~ ^ghcr\.io/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$ ]] || {
+            echo "base_image must be a digest-pinned ghcr.io reference (ghcr.io/...@sha256:...): $BASE_IMAGE_INPUT" >&2
+            exit 1
+          }
+          # Bazzite signs with --new-bundle-format=false; verify against the
+          # vendored public key before any build consumes this base.
+          cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$BASE_IMAGE_INPUT"
+          skopeo inspect "docker://$BASE_IMAGE_INPUT" | jq -e '.Labels["containers.bootc"] == "1"'
+          echo "Verified AMD base: $BASE_IMAGE_INPUT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Scope guard — reject shared/nvidia-open path changes vs PR base (amd scope)
+        env:
+          BASE_REF: ${{ inputs.base_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          base_sha=$(git merge-base HEAD "origin/$BASE_REF")
+          echo "Base SHA: $base_sha (merge-base with origin/$BASE_REF)"
+          echo "Changed files vs base:"
+          git diff --name-only "$base_sha" | tee /tmp/changed-files.txt
+          echo "---"
+          python3 scripts/check-scope.py "$VARIANT" < /tmp/changed-files.txt
+      - name: Verify patch manifests
+        run: |
+          set -euo pipefail
+          (cd scripts/patches/amd && sha256sum --strict -c SHA256SUMS)
+          (cd scripts/patches/background-effects && sha256sum --strict -c SHA256SUMS)
+          (cd scripts/patches/nvidia-open && sha256sum --strict -c SHA256SUMS)
+      - name: Static checks
+        run: |
+          set -euo pipefail
+          bash -n scripts/build-rpms.sh
+          bash -n scripts/build-rpms-amd.sh
+          bash -n scripts/build-rpms-nvidia-open.sh
+          bash -n scripts/install-tessel-amd.sh
+          bash -n scripts/install-tessel-nvidia-open.sh
+          bash -n scripts/lib/tessel-common.sh
+          bash -n system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode
+          python3 -m py_compile scripts/check-scope.py scripts/select-variant.py
+          python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML OK:', *sorted(glob.glob('.github/workflows/*.yml')))"
+      - name: Run full test suite (shared + both variants)
+        env:
+          TESSEL_SPEC_REF: ${{ env.TESSEL_REF }}
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/GloriousEggroll/tessel-desktop.git "$RUNNER_TEMP/tessel-desktop"
+          git -C "$RUNNER_TEMP/tessel-desktop" checkout --quiet --detach "$TESSEL_SPEC_REF"
+          actual=$(git -C "$RUNNER_TEMP/tessel-desktop" rev-parse HEAD)
+          [[ "$actual" == "$TESSEL_SPEC_REF" ]] || { echo "Tessel checkout mismatch: $actual != $TESSEL_SPEC_REF" >&2; exit 1; }
+          TESSEL_SOURCE_REPO="$RUNNER_TEMP/tessel-desktop" \
+            TESSEL_SPEC_REF="$TESSEL_SPEC_REF" \
+            python3 -m unittest discover -s tests -v
+
+  image:
+    name: Build AMD image (dispatch only; publish gated)
+    needs: verify
+    # Expensive hosted build: workflow_dispatch only, never on pull_request.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+      # packages/id-token are only exercised by the publish-gated steps below
+      # (inputs.publish == 'yes' AND zero open gates); this job never runs on
+      # pull_request events.
+      packages: write
+      id-token: write
+    env:
+      BASE_IMAGE_INPUT: ${{ inputs.base_image }}
+      RPM_RUN_ID: ${{ inputs.rpm_run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman skopeo jq
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: 'v3.1.3'
+      - name: Validate dispatch inputs
+        run: |
+          set -euo pipefail
+          [[ "$RPM_RUN_ID" =~ ^[0-9]+$ && "$RPM_RUN_ID" != "$GITHUB_RUN_ID" ]] || {
+            echo "rpm_run_id must be a different numeric run ID" >&2; exit 1; }
+          [[ "$BASE_IMAGE_INPUT" =~ ^ghcr\.io/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$ ]] || {
+            echo "base_image must be digest-pinned: $BASE_IMAGE_INPUT" >&2; exit 1; }
+          python3 scripts/select-variant.py "$VARIANT" > /dev/null
+      - name: Download RPM artifact built once by build-shared-rpms.yml
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tessel-amd-f45-rpms
+          path: rpms-download
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.rpm_run_id }}
+      - name: Verify artifact provenance and content (fail-closed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The artifact must come from this repository's shared RPM workflow,
+          # dispatched on the SAME commit, and must have succeeded.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RPM_RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            .head_repository.full_name == $repo and
+            .repository.full_name == $repo and
+            .path == ".github/workflows/build-shared-rpms.yml" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and .conclusion == "success" and
+            .head_sha == $sha
+          ' <<<"$run" >/dev/null || {
+            echo "RPM artifact provenance check failed for run $RPM_RUN_ID" >&2; exit 1; }
+          # Artifact-internal verification.
+          commit=$(tr -d '[:space:]' < rpms-download/tessel-commit.txt)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$commit" == "$TESSEL_REF" ]] || {
+            echo "Commit mismatch: artifact=$commit workflow=$TESSEL_REF" >&2; exit 1; }
+          (cd rpms-download/flat && sha256sum --strict -c SHA256SUMS)
+          for f in rpm-manifest.txt tessel-commit.txt patch-inputs.sha256 patch-components.json builder-blobs.txt; do
+            test -f "rpms-download/$f" || { echo "Missing artifact metadata: $f" >&2; exit 1; }
+          done
+          # The artifact must have been built from THIS commit's reviewed
+          # patch inputs and builder scripts (content equality, fail-closed).
+          cmp rpms-download/patch-inputs.sha256 "scripts/patches/$VARIANT/SHA256SUMS"
+          cmp rpms-download/patch-components.json "scripts/patches/$VARIANT/components.json"
+          while read -r hash path; do
+            [[ "$(git hash-object "$path")" == "$hash" ]] || {
+              echo "Builder blob mismatch: $path" >&2; exit 1; }
+          done < rpms-download/builder-blobs.txt
+          echo "Artifact provenance and content verified for run $RPM_RUN_ID"
+      - name: Resolve variant config
+        run: |
+          set -euo pipefail
+          eval "$(python3 scripts/select-variant.py "$VARIANT" --shell)"
+          {
+            echo "VARIANT_CONTAINERFILE=$VARIANT_CONTAINERFILE"
+            echo "VARIANT_INSTALLER=$VARIANT_INSTALLER"
+            echo "VARIANT_BASE_DESKTOP=$VARIANT_BASE_DESKTOP"
+          } >> "$GITHUB_ENV"
+      - name: Make room on disposable runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Assemble build context (config-driven)
+        run: |
+          set -euo pipefail
+          mkdir -p context/rpms context/scripts/lib
+          cp rpms-download/flat/*.rpm rpms-download/flat/SHA256SUMS context/rpms/
+          cp rpms-download/rpm-manifest.txt rpms-download/tessel-commit.txt \
+             rpms-download/patch-inputs.sha256 rpms-download/patch-components.json \
+             rpms-download/builder-blobs.txt context/rpms/
+          for f in SHA256SUMS rpm-manifest.txt tessel-commit.txt patch-inputs.sha256 patch-components.json builder-blobs.txt; do
+            test -f "context/rpms/$f" || { echo "Missing required context file: $f" >&2; exit 1; }
+          done
+          cp "$VARIANT_CONTAINERFILE" context/
+          cp "$VARIANT_INSTALLER" context/scripts/
+          cp scripts/lib/tessel-common.sh context/scripts/lib/
+          # Variant + shared payloads come from the explicit variant config.
+          while read -r rel; do
+            mkdir -p "context/$(dirname "$rel")"
+            cp "$rel" "context/$rel"
+          done < <(jq -r '.system_files_allowlist[], .shared_payloads[]' "variants/$VARIANT.json")
+          while read -r rel; do
+            test -f "context/$rel" || { echo "Missing required payload context file: $rel" >&2; exit 1; }
+          done < <(jq -r '.system_files_allowlist[], .shared_payloads[]' "variants/$VARIANT.json")
+          # Expected = RPMs + flat SHA256SUMS (1) + metadata (5) + Containerfile (1)
+          # + installer (1) + shared lib (1) + configured payloads.
+          payload_count=$(jq '[.system_files_allowlist[], .shared_payloads[]] | length' "variants/$VARIANT.json")
+          rpm_count=$(find rpms-download/flat -maxdepth 1 -type f -name '*.rpm' | wc -l)
+          expected_context_count=$((rpm_count + 9 + payload_count))
+          actual_context_count=$(find context -type f | wc -l)
+          test "$actual_context_count" -eq "$expected_context_count" || {
+            echo "Context file count mismatch: $actual_context_count != $expected_context_count" >&2; exit 1; }
+          (cd context && find . -type f -exec sha256sum {} \; | sort -k2) > context-sha256.txt
+          cat context-sha256.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and validate AMD image (local only unless publish=yes)
+        env:
+          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit=$(tr -d '[:space:]' < rpms-download/tessel-commit.txt)
+          [[ "$commit" == "$TESSEL_REF" ]]
+          base_pinned="$BASE_IMAGE_INPUT"
+          base_digest=${base_pinned#*@}
+          cd context
+          sudo podman build --format oci --pull=always \
+            --build-arg "BASE_IMAGE=$base_pinned" \
+            --build-arg "FEDORA_VERSION=$FEDORA_VERSION" \
+            --build-arg "BASE_DESKTOP=$VARIANT_BASE_DESKTOP" \
+            --build-arg "TESSEL_COMMIT=$commit" \
+            --build-arg "IMAGE_SOURCE=$IMAGE_SOURCE" \
+            --label "org.opencontainers.image.base.name=${base_pinned%@*}" \
+            --label "org.opencontainers.image.base.digest=$base_digest" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "localhost/bazzite-tessel-$VARIANT:ci" \
+            -f "$VARIANT_CONTAINERFILE" .
+          sudo podman run --rm --tmpfs /run --network none --entrypoint /usr/bin/bootc \
+            "localhost/bazzite-tessel-$VARIANT:ci" container lint
+          sudo podman run --rm --entrypoint /usr/bin/rpm \
+            "localhost/bazzite-tessel-$VARIANT:ci" -q tessel-meta tessel-wc
+          case "$VARIANT_BASE_DESKTOP" in
+            kde) fallback=plasma.desktop ;;
+            gnome) fallback=gnome.desktop ;;
+            *) echo "Unknown base desktop: $VARIANT_BASE_DESKTOP" >&2; exit 1 ;;
+          esac
+          sudo podman run --rm --entrypoint /usr/bin/test \
+            "localhost/bazzite-tessel-$VARIANT:ci" -f "/usr/share/wayland-sessions/$fallback"
+          # The shared GTK4 background-effects fix must be present in the
+          # image via BOTH launch paths (environment.d + /etc/environment).
+          sudo podman run --rm --entrypoint /bin/bash \
+            "localhost/bazzite-tessel-$VARIANT:ci" -c \
+            "grep -qxF 'GDK_WAYLAND_DISABLE=ext_background_effect_manager_v1' /etc/environment.d/90-tessel-gtk4-background-effects.conf && grep -qxF 'GDK_WAYLAND_DISABLE=ext_background_effect_manager_v1' /etc/environment && test -f /etc/skel/.config/gtk-4.0/colors.css"
+          echo "Image built and validated locally: localhost/bazzite-tessel-$VARIANT:ci"
+          if [[ "${{ inputs.publish }}" != "yes" ]]; then
+            echo "NOT pushed to any registry (publish=input no). Publication requires explicit maintainer approval."
+          fi
+      - name: Publication gate — fail loudly while open gates remain
+        if: inputs.publish == 'yes'
+        run: |
+          set -euo pipefail
+          # Lists every open gate from variants/$VARIANT.json and exits 1 while
+          # any remain. Closing a gate is a reviewed variant-config change.
+          python3 scripts/select-variant.py "$VARIANT" --require-publishable
+      - name: Authenticate GHCR before publishing
+        if: inputs.publish == 'yes'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$DOCKER_CONFIG/config.json" \
+            -u "$GITHUB_ACTOR" --password-stdin ghcr.io
+          jq -e '.auths["ghcr.io"].auth | type == "string" and length > 0' \
+            "$DOCKER_CONFIG/config.json" >/dev/null
+      - name: Rechunk if legacy OSTree metadata is inherited
+        if: inputs.publish == 'yes'
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          sudo podman inspect "localhost/bazzite-tessel-$VARIANT:ci" > "$RUNNER_TEMP/chunkah.json"
+          if jq -e '.[0].Config.Labels |
+              has("ostree.commit") or has("ostree.final-diffid") or has("rpmostree.inputhash")' \
+              "$RUNNER_TEMP/chunkah.json" >/dev/null; then
+            echo "Legacy OSTree metadata detected; rechunking before publish"
+            chunkah=quay.io/coreos/chunkah:latest@sha256:8b56578258d1d10d3e1c7b0f71a4d05317c5fde331c4f483576a1b60e65f0cea
+            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp '^https://github\.com/coreos/chunkah/' "$chunkah"
+            sudo podman run --rm \
+              --mount type=image,src="localhost/bazzite-tessel-$VARIANT:ci",target=/chunkah \
+              -v "$RUNNER_TEMP/chunkah.json:/chunkah-config.json:ro" \
+              "$chunkah" build --verbose --compressed --max-layers 256 \
+                --prune /sysroot/ --prune /run/ \
+                --label ostree.commit- --label ostree.final-diffid- \
+                --label rpmostree.inputhash- --config /chunkah-config.json \
+                --tag "localhost/bazzite-tessel-$VARIANT:publish" | sudo podman load
+          else
+            echo "Base has ordinary OCI metadata; preserving upstream layers"
+            sudo podman tag "localhost/bazzite-tessel-$VARIANT:ci" "localhost/bazzite-tessel-$VARIANT:publish"
+          fi
+          sudo podman image inspect "localhost/bazzite-tessel-$VARIANT:publish" |
+            jq -e '.[0].Config.Labels |
+              ."containers.bootc" == "1" and
+              (has("ostree.final-diffid") | not) and
+              (has("ostree.commit") | not) and
+              (has("rpmostree.inputhash") | not)'
+      - name: Push immutable build
+        if: inputs.publish == 'yes'
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-$VARIANT"
+          immutable_tag="build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo podman push --authfile "$DOCKER_CONFIG/config.json" --digestfile "$RUNNER_TEMP/image-digest" \
+            "localhost/bazzite-tessel-$VARIANT:publish" "docker://$image:$immutable_tag"
+          pushed_digest=$(cat "$RUNNER_TEMP/image-digest")
+          digest=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:$immutable_tag")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if [[ "$digest" != "$pushed_digest" ]]; then
+            echo "Registry returned $digest (local push reported $pushed_digest)"
+          fi
+          printf 'PUBLISHED_IMAGE=%s\nPUBLISHED_DIGEST=%s\n' "$image" "$digest" >> "$GITHUB_ENV"
+      - name: Sign, verify and promote immutable build
+        if: inputs.publish == 'yes'
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+        run: |
+          set -euo pipefail
+          image="$PUBLISHED_IMAGE"
+          digest="$PUBLISHED_DIGEST"
+          [[ "$image" == "ghcr.io/${GITHUB_REPOSITORY,,}-$VARIANT" ]]
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          cosign sign --yes "$image@$digest"
+          cosign verify \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/build-$VARIANT.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$image@$digest"
+          # Move the convenient test tag only AFTER the signed immutable build is available.
+          skopeo copy --preserve-digests --authfile "$DOCKER_CONFIG/config.json" \
+            "docker://$image@$digest" "docker://$image:experimental"
+          promoted=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:experimental")
+          [[ "$promoted" == "$digest" ]]
+          {
+            echo "### Bazzite Tessel $VARIANT (published)"
+            echo
+            echo "- Bazzite base: \`$BASE_IMAGE_INPUT\`"
+            echo "- Tessel source: \`$TESSEL_REF\`"
+            echo "- Moving tag: \`$image:experimental\`"
+            echo "- Exact signed image: \`$image@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary registry credentials
+        if: always() && inputs.publish == 'yes'
+        run: rm -f "$RUNNER_TEMP/ghcr-auth/config.json"
