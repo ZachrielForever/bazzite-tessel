@@ -10,16 +10,56 @@ An experimental, unofficial Tessel desktop image based on Bazzite (Fedora 45).
 > for the repository model, branch policy, scope classifier, build
 > instructions, and open gates; [docs/AMD.md](docs/AMD.md) and
 > [docs/NVIDIA-OPEN.md](docs/NVIDIA-OPEN.md) for the per-variant details.
-> The rebase instructions below describe the **pre-matrix Deck images**
-> (build #8) and are kept for historical reference.
+> New variant builds are experimental; desktop/hardware validation is still
+> pending. The previous Deck KDE/GNOME instructions below are historical.
+
+## Current experimental images
+
+After the first successful signed publication for each variant, the moving
+tags are:
+
+- AMD: `ghcr.io/andy10115/bazzite-tessel-amd:experimental`
+- NVIDIA-open: `ghcr.io/andy10115/bazzite-tessel-nvidia-open:experimental`
+
+Use the AMD variant for the Bazzite AMD/Deck KDE gaming-track tests. The
+NVIDIA-open variant is desktop-only for testing; do not assume gaming
+integration or hardware compatibility. Check the corresponding
+[Actions run](https://github.com/andy10115/bazzite-tessel/actions) for the
+published immutable digest. A build-only success does not prove that a
+registry image is accessible.
+
+Follow the backup/pin instructions below before rebasing. The example uses
+AMD; replace `amd` with `nvidia-open` only for the NVIDIA-open variant.
+Use Skopeo and Cosign 3.1.3 or newer; verify the exact digest before rebasing.
+
+```sh
+variant=amd
+image="ghcr.io/andy10115/bazzite-tessel-$variant"
+digest=$(skopeo inspect --format '{{.Digest}}' "docker://$image:experimental") &&
+cosign verify \
+  --certificate-identity "https://github.com/andy10115/bazzite-tessel/.github/workflows/build-$variant.yml@refs/heads/main" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  "$image@$digest" &&
+sudo rpm-ostree rebase "ostree-unverified-registry:$image@$digest"
+```
+
+Do not proceed if verification fails. This pins the exact verified image;
+repeat for a newer experimental build. No system-wide signature policy is
+changed. These are signed by this repository's GitHub Actions identity, not
+Bazzite's signing key. Do not treat these builds as stable releases.
+
+The source for each build is linked in its Actions summary. Upstream project
+sources: [Bazzite](https://github.com/ublue-os/bazzite) and
+[Tessel Desktop](https://github.com/GloriousEggroll/tessel-desktop).
+The derivative's patches and build recipes are in this repository.
 
 An experimental, unofficial Tessel desktop image based on Bazzite Deck (Fedora 45). SDDM and Bazzite's gaming stack are retained. The original KDE or GNOME desktop remains available as a fallback.
 
 [Build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403) successfully built, signed and verified both images. The [KDE](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-kde) and [GNOME](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-gnome) packages are public. **Booting and session switching on real hardware are not yet tested.**
 
-## Rebase safely
+## Rebase safely — backups and historical Deck builds
 
-Use the image matching your existing Bazzite Deck desktop. Run only one of the two rebase commands below.
+Back up and pin before using either the current experimental images above or the historical Deck images below. The two historical commands are alternatives, not required steps.
 
 ### 1. Back up and pin
 

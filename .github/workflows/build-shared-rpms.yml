@@ -27,6 +27,12 @@ on:
       - 'scripts/patches/background-effects/**'
       - 'system_files/etc/**'
       - 'system_files/usr/**'
+  workflow_call:
+    inputs:
+      variant:
+        description: "Variant whose reviewed patch overlay the single shared RPM build uses"
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       variant:
@@ -52,8 +58,8 @@ on:
 #     workflow; they run their variant workflow (build-amd.yml /
 #     build-nvidia-open.yml). A MIXED PR triggers this workflow via its shared
 #     paths and the scope guard REJECTS it (rc=1).
-#   - The `rpms` job is manual workflow_dispatch only. It builds the RPM
-#     artifact ONCE per dispatch using the shared build script
+#   - The `rpms` job builds the RPM artifact ONCE per manual dispatch or
+#     trusted main-branch variant workflow call using the shared build script
 #     (scripts/build-rpms.sh) plus the selected variant's reviewed patch
 #     overlay wrapper — the RPM build logic is shared and never duplicated
 #     across variant workflows. The artifact is uploaded as a workflow
@@ -66,7 +72,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bazzite-tessel-shared-rpms
+  # Each full build gets its own group; never evict a queued merge/dispatch.
+  group: bazzite-tessel-shared-rpms-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -96,6 +103,8 @@ jobs:
           python3 scripts/select-variant.py amd > /dev/null
           python3 scripts/select-variant.py nvidia-open > /dev/null
       - name: Scope guard — reject variant path changes vs PR base (shared scope)
+        # A trusted main push builds the already-merged commit, not a new PR.
+        if: github.event_name != 'push'
         env:
           BASE_REF: ${{ inputs.base_ref || 'main' }}
         run: |
@@ -139,10 +148,15 @@ jobs:
             python3 -m unittest discover -s tests -v
 
   rpms:
-    name: Build RPM artifact once (dispatch only)
+    name: Build RPM artifact once
     needs: verify
-    # Expensive hosted build: workflow_dispatch only, never on pull_request.
-    if: github.event_name == 'workflow_dispatch'
+    # Only a direct dispatch or the matching variant workflow on main may
+    # compile RPMs. A reusable workflow sees its caller's event/ref.
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == format('{0}/.github/workflows/build-shared-rpms.yml@{1}', github.repository, github.ref)) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == format('{0}/.github/workflows/build-{1}.yml@refs/heads/main', github.repository, inputs.variant))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:

@@ -23,6 +23,8 @@ import time
 import tomllib
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (ROOT / "scripts/install-tessel-amd.sh").read_text()
 BRIDGE = (ROOT / "system_files/amd/usr/libexec/bazzite-tessel-return-to-gamemode").read_text()
@@ -772,17 +774,80 @@ class AmdWorkflowTests(unittest.TestCase):
         self.assertIn("build-shared-rpms.yml", WORKFLOW)
         self.assertNotIn("registry.fedoraproject.org/fedora:45", WORKFLOW)
 
+    def test_automatic_and_manual_artifact_provenance(self):
+        wf = yaml.safe_load(WORKFLOW)
+        steps = wf["jobs"]["image"]["steps"]
+        same_run = next(step for step in steps if step.get("name", "").startswith("Download same-run RPM artifact"))
+        manual = next(step for step in steps if step.get("name", "").startswith("Download RPM artifact built once"))
+        self.assertEqual(same_run["if"], "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+        self.assertEqual(same_run["with"], {"name": "tessel-amd-f45-rpms", "path": "rpms-download"})
+        self.assertEqual(manual["if"], "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(manual["with"]["run-id"], "${{ inputs.rpm_run_id }}")
+        provenance = next(step["run"] for step in steps if step.get("name", "").startswith("Verify artifact provenance"))
+        for check in ('.head_repository.full_name == $repo', '.repository.full_name == $repo',
+                      '.head_sha == $sha', '.path == $path and .event == "push"',
+                      '.head_branch == "main"', '.path == ".github/workflows/build-shared-rpms.yml"',
+                      '.event == "workflow_dispatch"', '.status == "completed" and .conclusion == "success"',
+                      'sha256sum --strict -c SHA256SUMS', 'builder-blobs.txt', 'patch-inputs.sha256'):
+            self.assertIn(check, provenance)
+
+    def test_experimental_gate_accepts_only_exact_reviewed_descriptions(self):
+        wf = yaml.safe_load(WORKFLOW)
+        step = next(s for s in wf["jobs"]["image"]["steps"]
+                    if s.get("name", "").startswith("Experimental publication gate"))
+        config = json.loads((ROOT / "variants/amd.json").read_text())
+        gates = config["open_gates"]
+        cases = (
+            (gates, True),
+            (gates[1:], True),
+            ([], True),
+            (gates + ["new-gate: review required"], False),
+            ([gates[0] + " changed", *gates[1:]], False),
+            ({"unexpected": "structure"}, False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            variants = Path(tmp) / "variants"
+            variants.mkdir()
+            for candidate, expected in cases:
+                with self.subTest(candidate=candidate):
+                    (variants / "amd.json").write_text(json.dumps({"open_gates": candidate}))
+                    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp,
+                                            env=dict(os.environ, VARIANT="amd"),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_experimental_publish_rechunks_and_checks_license(self):
+        wf = yaml.safe_load(WORKFLOW)
+        steps = wf["jobs"]["image"]["steps"]
+        build = next(s["run"] for s in steps if s.get("name", "").startswith("Build and validate"))
+        rechunk = next(s["run"] for s in steps if s.get("name", "").startswith("Rechunk"))
+        self.assertIn("org.opencontainers.image.licenses=Apache-2.0 AND GPL-3.0-or-later", build)
+        self.assertIn('."org.opencontainers.image.licenses" == "Apache-2.0 AND GPL-3.0-or-later"', rechunk)
+        self.assertIn('(has("rpmostree.inputhash") | not)', rechunk)
+        self.assertIn('container lint', rechunk)
+
     def test_publish_gated(self):
         self.assertIn("inputs.publish == 'yes'", WORKFLOW)
         self.assertIn("--require-publishable", WORKFLOW)
         self.assertIn('publish:', WORKFLOW)
 
-    def test_image_job_dispatch_only(self):
-        self.assertIn("if: github.event_name == 'workflow_dispatch'", WORKFLOW)
+    def test_main_push_uses_verified_amd_snapshot(self):
+        wf = yaml.safe_load(WORKFLOW)
+        self.assertEqual((wf.get(True) or wf["on"])["push"], {"branches": ["main"]})
+        digest = "ghcr.io/ublue-os/bazzite-dx@sha256:c61f3499be1fa03c2351332907cfde9500a2baaf77e714da3c168a49d33e8a08"
+        self.assertEqual(wf["env"]["BASE_IMAGE_INPUT"],
+                         "${{ github.event_name == 'push' && '" + digest + "' || inputs.base_image }}")
+        verify = next(step for step in wf["jobs"]["verify"]["steps"]
+                      if step.get("name", "").startswith("Verify AMD base image"))
+        self.assertEqual(verify["if"], "github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')")
+        self.assertIn("cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub", verify["run"])
 
     def test_pinned_actions(self):
         import re
         for uses in re.findall(r"uses: (\S+)", WORKFLOW):
+            if uses == "./.github/workflows/build-shared-rpms.yml":
+                # Local reusable workflow is taken from the same commit.
+                continue
             self.assertRegex(uses, r"@[0-9a-f]{40}$", f"unpinned action: {uses}")
 
     def test_tessel_ref_pinned(self):
