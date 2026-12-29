@@ -219,6 +219,29 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn("path: output/flat/", WORKFLOW)
         self.assertNotIn("tessel-source-commit", WORKFLOW)
 
+    def test_mesa_gamescope_uses_provider_and_executable_checks(self):
+        match = re.search(
+            r"(?ms)^            bazzite-tessel-mesa\)\n(.*?)^              ;;",
+            WORKFLOW,
+        )
+        self.assertIsNotNone(match)
+        mesa = match.group(1)
+        self.assertIn("-q tessel-meta tessel-wc sddm steam terra-gamescope", mesa)
+        self.assertIn("-q --whatprovides gamescope", mesa)
+        self.assertIn("test -x /usr/bin/gamescope\n", mesa)
+        self.assertIn("test -x /usr/bin/gamescope-session-plus", mesa)
+
+        exact_package_queries = [
+            line for line in WORKFLOW.splitlines()
+            if "entrypoint /usr/bin/rpm" in line
+            and " -q " in line
+            and "--whatprovides" not in line
+        ]
+        for query in exact_package_queries:
+            with self.subTest(query=query):
+                packages = query.split(" -q ", 1)[1].split()
+                self.assertNotIn("gamescope", packages)
+
     def test_embedded_bash_syntax(self):
         blocks = list(embedded_run_blocks(WORKFLOW))
         self.assertGreaterEqual(len(blocks), 15)

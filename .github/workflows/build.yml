@@ -365,9 +365,13 @@ jobs:
           '
           case "$IMAGE" in
             bazzite-tessel-mesa)
-              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q tessel-meta tessel-wc sddm steam gamescope
-              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/test "$image" \
-                -f /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q tessel-meta tessel-wc sddm steam terra-gamescope
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q --whatprovides gamescope
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/bash "$image" -euo pipefail -c '
+                test -x /usr/bin/gamescope
+                test -x /usr/bin/gamescope-session-plus
+                test -f /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop
+              '
               ;;
             bazzite-tessel-nvidia-open)
               sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q tessel-meta tessel-wc sddm
