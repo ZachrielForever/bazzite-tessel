@@ -1,6 +1,6 @@
 # Bazzite Tessel
 
-An experimental, unofficial [Bazzite Deck](https://github.com/ublue-os/bazzite) derivative for [Tessel Desktop](https://github.com/GloriousEggroll/tessel-desktop), currently targeting Fedora 45.
+An experimental, unofficial [Bazzite](https://github.com/ublue-os/bazzite) derivative for [Tessel Desktop](https://github.com/GloriousEggroll/tessel-desktop), currently targeting Fedora 45.
 
 **Repository:** https://github.com/ZachrielForever/bazzite-tessel
 
@@ -15,11 +15,11 @@ The workflow now has two safety levels:
 
 ## Confirmed target
 
-- Preserve the Bazzite Deck gaming/session integration.
+- Build `bazzite-tessel-mesa` from `bazzite-deck`, preserving Game Mode alongside Tessel Desktop Mode.
+- Build `bazzite-tessel-nvidia-open` from non-Deck `bazzite-nvidia-open` as **desktop-only**, with no gamescope/SteamOS Manager pairing.
 - Use a **soft AMD/Mesa versus NVIDIA split**, not an Intel-exclusion exercise.
-- Build the non-NVIDIA variant from `bazzite-deck` and the NVIDIA variant from `bazzite-deck-nvidia`.
-- Support **NVIDIA Open only**; Pascal and the proprietary LTS driver path are out of scope.
-- Finish as literally **bazzite-tessel with no KDE/GNOME fallback** sessions or desktop environments. The current integration retains a fallback only as temporary bring-up scaffolding; it must be removed before wider testing or publication.
+- Support **NVIDIA Open only**; Pascal, the proprietary LTS driver path, and `bazzite-deck-nvidia` are out of scope.
+- Finish with literally **no KDE/GNOME fallback** sessions or desktop environments in either variant. The current integration retains a fallback only as temporary bring-up scaffolding; it must be removed before wider testing or publication.
 
 The variant manifests, exact base/Tessel pins, and GPU validation matrix are the next implementation phase. The existing KDE/GNOME build matrix is temporary integration coverage, not the final product matrix.
 

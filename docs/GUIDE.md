@@ -4,15 +4,15 @@ Community experiment, not an official Bazzite, Tessel, or Nobara image.
 
 ## Current state and confirmed target
 
-The current integration is a thin derivative of the official Bazzite Deck images. It makes Tessel the intended Desktop Mode session while temporarily retaining the original KDE or GNOME desktop for bring-up. That fallback is scaffolding, not the product goal.
+The current integration is a thin derivative of the official Bazzite images. It makes Tessel the intended Desktop Mode session while temporarily retaining the original KDE or GNOME desktop for bring-up. That fallback is scaffolding, not the product goal.
 
 The confirmed final target is:
 
-- Bazzite Deck gaming/session integration preserved.
-- A soft AMD/Mesa variant from `bazzite-deck` and an NVIDIA Open variant from `bazzite-deck-nvidia`.
-- NVIDIA Open only; no Pascal or proprietary LTS driver path.
-- Shared Mesa components used by Intel are acceptable; this is not a vendor-exclusion project.
-- No KDE/GNOME fallback sessions or desktop environments in the final image. Any shared library that remains must be explicitly justified.
+- `bazzite-tessel-mesa` from `bazzite-deck`, preserving Game Mode alongside Tessel Desktop Mode.
+- `bazzite-tessel-nvidia-open` from non-Deck `bazzite-nvidia-open`, desktop-only with no gamescope/SteamOS Manager pairing.
+- A soft AMD/Mesa versus NVIDIA split; shared Mesa components used by Intel are acceptable, so this is not a vendor-exclusion project.
+- NVIDIA Open only; no Pascal, proprietary LTS driver path, or `bazzite-deck-nvidia` variant.
+- No KDE/GNOME fallback sessions or desktop environments in either final image. Any shared library that remains must be explicitly justified.
 
 The existing KDE/GNOME matrix is temporary integration coverage. Exact variant manifests, base/Tessel pins, and the GPU validation matrix are Phase 1 work.
 
@@ -37,7 +37,7 @@ All remote GitHub Actions are pinned to full commit SHAs. Pull requests targetin
 - The metapackage avoids the Nobara-branded wallpaper requirement and turns selected optional helpers into weak dependencies. Weak dependencies are disabled during image installation, so required runtime functionality needs explicit validation.
 - Tessel's native Wayland session launches `/usr/lib/tessel/tessel-session-launch`.
 - The current bring-up explicitly retains SDDM; greetd and `tessel-login` are not enabled. Display-manager policy for the final image remains a separate tested decision.
-- Bazzite's SteamOS Manager defaults and autologin helper select `tessel.desktop`. A user service currently reasserts that selection; this must not override a user's saved choice during any temporary fallback phase.
+- Bazzite's SteamOS Manager defaults and autologin helper select `tessel.desktop` in the current bring-up. The derivative's user service continuously reasserts that selection; it will not be carried into the target variants because it overrides a user's saved session choice. Mesa alone retains the Game Mode ↔ Desktop Mode path; NVIDIA Open selects Tessel directly with no Game Mode pairing.
 - The installer checks selected core package NEVRAs before and after the DNF transaction. These checks are narrower than a complete package-preservation proof; Phase 2 expands them to the full RPM database with epoch and package identity.
 - Current OCI bases are resolved to exact digests and Cosign-verified before assembly. Legacy OSTree labels trigger a verified Chunkah conversion; final images must pass `bootc container lint` and package/session checks.
 
@@ -73,7 +73,7 @@ The current workflow publishes no image and provides no rebase command; GitHub r
 
 ## Scope and limitations
 
-No physical hardware validation has occurred. NVIDIA Open runtime behavior, hybrid graphics, VRR, suspend/resume, Secure Boot, and Game Mode transitions remain unverified. Builds also use live Fedora repositories and a moving Fedora builder tag, so current runs record provenance but are not bit-for-bit reproducible.
+No physical hardware validation has occurred. NVIDIA Open desktop-only runtime behavior and Mesa Game Mode transitions remain unverified, as do hybrid graphics, VRR, suspend/resume, and Secure Boot on the applicable variants. Builds also use live Fedora repositories and a moving Fedora builder tag, so current runs record provenance but are not bit-for-bit reproducible.
 
 The final no-fallback transition must inventory desktop sessions, packages, portals, authentication, keyring/Polkit behavior, and shared dependencies. It must not begin with a broad pattern-based package removal.
 
