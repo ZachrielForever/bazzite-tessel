@@ -1,92 +1,54 @@
 # Bazzite Tessel
 
-An experimental, unofficial Tessel desktop image based on Bazzite Deck (Fedora 45). SDDM and Bazzite's gaming stack are retained. The original KDE or GNOME desktop remains available as a fallback.
+An experimental, unofficial [Bazzite Deck](https://github.com/ublue-os/bazzite) derivative for [Tessel Desktop](https://github.com/GloriousEggroll/tessel-desktop), currently targeting Fedora 45.
 
-[Build #8](https://github.com/andy10115/bazzite-tessel/actions/runs/50798015403) successfully built, signed and verified both images. The [KDE](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-kde) and [GNOME](https://github.com/andy10115/bazzite-tessel/pkgs/container/bazzite-tessel-gnome) packages are public. **Booting and session switching on real hardware are not yet tested.**
+**Repository:** https://github.com/ZachrielForever/bazzite-tessel
 
-## Rebase safely
+## Current status: Phase 0 local proof
 
-Use the image matching your existing Bazzite Deck desktop. Run only one of the two rebase commands below.
+This fork **does not push, sign, or promote OCI images**. When Phase 0 was prepared on **2026-12-29**, GitHub reported zero Actions runs for this fork, and no image from it is recommended for rebase. Older build notes record earlier integration work and are historical provenance, not current build status or installation instructions.
 
-### 1. Back up and pin
+The workflow now has two safety levels:
 
-Back up important files, including `/var/home` and `/etc`, to separate storage. If you want a Btrfs home snapshot, follow the [snapshot and testing guide](docs/TESTING.md). An OS rollback does not restore home or persistent configuration.
+- **Every pull request targeting `main`:** shell checks, workflow validation, and the complete host-independent test suite. RPM and image jobs do not run.
+- **Main pushes matching build paths and manual dispatches:** the same verification, followed by RPM and OCI image builds on ephemeral runners. Images are linted and inspected locally, then discarded. Registry push, image signing, and moving-tag promotion are disabled.
 
-Check your working deployment:
+## Confirmed target
 
-```sh
-rpm-ostree status
-sudo ostree admin status
-```
+- Preserve the Bazzite Deck gaming/session integration.
+- Use a **soft AMD/Mesa versus NVIDIA split**, not an Intel-exclusion exercise.
+- Build the non-NVIDIA variant from `bazzite-deck` and the NVIDIA variant from `bazzite-deck-nvidia`.
+- Support **NVIDIA Open only**; Pascal and the proprietary LTS driver path are out of scope.
+- Finish as literally **bazzite-tessel with no KDE/GNOME fallback** sessions or desktop environments. The current integration retains a fallback only as temporary bring-up scaffolding; it must be removed before wider testing or publication.
 
-If the booted deployment is index 0, pin it:
+The variant manifests, exact base/Tessel pins, and GPU validation matrix are the next implementation phase. The existing KDE/GNOME build matrix is temporary integration coverage, not the final product matrix.
 
-```sh
-sudo ostree admin pin 0
-```
+## Local verification
 
-Otherwise pin its actual index. Confirm the original deployment is pinned and you can access the boot menu.
-
-### 2. Rebase from Bazzite Deck KDE
-
-Use Cosign 3.1.3 or newer. The command below verifies the exact signed digest from build #8 before starting the rebase. Do not proceed if verification fails.
+Run the host-independent suite from the repository root:
 
 ```sh
-cosign verify \
-  --certificate-identity "https://github.com/andy10115/bazzite-tessel/.github/workflows/build.yml@refs/heads/main" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  "ghcr.io/andy10115/bazzite-tessel-kde@sha256:634ca17533bb853de2c4e5dc9ccc73a8af250e2369ad2fb02c822d5eab23f842" && \
-sudo rpm-ostree rebase "ostree-unverified-registry:ghcr.io/andy10115/bazzite-tessel-kde@sha256:634ca17533bb853de2c4e5dc9ccc73a8af250e2369ad2fb02c822d5eab23f842"
+python3 -m unittest discover -s tests -v
 ```
 
-### Rebase from Bazzite Deck GNOME (alternative)
+The fixtures use temporary directories and mocked commands. They do not perform RPM transactions, rebase a host, change systemd state, or signal a real compositor.
 
-If your current Bazzite Deck installation is GNOME, use this command instead.
+Shell syntax checks:
 
 ```sh
-cosign verify \
-  --certificate-identity "https://github.com/andy10115/bazzite-tessel/.github/workflows/build.yml@refs/heads/main" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  "ghcr.io/andy10115/bazzite-tessel-gnome@sha256:8073cf6de80dfcace16443ad25591d51a6577bfba99a4739d690c00f4480a0af" && \
-sudo rpm-ostree rebase "ostree-unverified-registry:ghcr.io/andy10115/bazzite-tessel-gnome@sha256:8073cf6de80dfcace16443ad25591d51a6577bfba99a4739d690c00f4480a0af"
+bash -n scripts/build-rpms.sh
+bash -n scripts/install-tessel.sh
+bash -n system_files/usr/libexec/bazzite-tessel-return-to-gamemode
 ```
 
-These images are signed by this repository's GitHub Actions identity, not Bazzite's own key. The rebase transport does not enforce Bazzite's image policy for this exact digest; the preceding Cosign verification provides independent verification. No global signature policy is changed. The digest is pinned for the first test and will not follow newer builds automatically. The Bazzite-signed kernel is inherited.
+## Builds and publication safety
 
-### 3. Confirm and reboot
+Open **Actions → Verify and build Bazzite Tessel (local proof)** to inspect verification or manually request a local-proof build. Each desktop image leg resolves and Cosign-verifies its own base digest before assembly, so one desktop's preflight failure does not suppress the other. Build summaries record the base digest and Tessel source commit.
 
-```sh
-rpm-ostree status
-```
-
-If the rebase succeeded and the old deployment is still pinned, reboot:
-
-```sh
-systemctl reboot
-```
-
-### 4. Test Desktop Mode
-
-Game Mode should start normally if previously configured. Switch to Desktop in Steam and check that Tessel launches. If needed, from a logged-in user shell:
-
-```sh
-steamosctl get-valid-desktop-sessions
-steamosctl set-default-desktop-session tessel.desktop
-```
-
-Test returning to Game Mode, then follow the [hardware test checklist](docs/TESTING.md).
-
-## Rollback
-
-Select the pinned original deployment in the boot menu, or use `sudo rpm-ostree rollback` if the desired previous deployment is available, then reboot.
-
-If the previous desktop selection is still Tessel, restore the appropriate session in a normal user shell:
-
-- KDE: `steamosctl set-default-desktop-session plasma.desktop`
-- GNOME: `steamosctl set-default-desktop-session gnome.desktop`
+Phase 0 intentionally grants no `packages: write` or `id-token: write` permission and contains no registry login, image push, signing, or tag-promotion step. A green local-proof build is not a published release and is not evidence of hardware compatibility. Pre-publication hardware testing uses a **local development image** or an explicitly exported OCI archive with a recorded digest; it does not require moving-tag publication.
 
 ## Documentation
 
-- [Build and integration guide](docs/GUIDE.md) - workflow, design, dependency changes, limitations and troubleshooting.
-- [Build notes](docs/BUILD-NOTES.md) - verified build results and fixes.
-- [Testing and backups](docs/TESTING.md) - home snapshot, physical hardware tests and diagnostics.
+- [Build and integration guide](docs/GUIDE.md) — current workflow, integration design, target contract, and limitations.
+- [Historical build notes](docs/BUILD-NOTES.md) — earlier bring-up record, clearly separated from current status.
+- [Testing and backups](docs/TESTING.md) — checklist for local development images and any future signed image from this fork.

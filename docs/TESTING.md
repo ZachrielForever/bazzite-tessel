@@ -1,12 +1,12 @@
-# First rebase and session test
+# Future rebase and session test
 
-**Do not run these commands until the chosen image variant has completed successfully, its package is public, and you have independently verified the exact signed digest using the README.** Use a spare Bazzite installation if available.
+> **Phase 0 publishes no registry images.** Before publication, use only a **local development image** built from reviewed source or an explicitly exported OCI archive, and record its exact digest. After any future publication, use the signed image from `ZachrielForever/bazzite-tessel` and independently verify its digest. Never use historical registry links as current instructions. The final target has **no KDE/GNOME fallback**; any fallback mentioned below is temporary bring-up coverage only. Use a spare Bazzite installation.
 
 ## Before rebasing
 
 - Check `rpm-ostree status` and record the current exact image, existing layered packages, pending deployment (if any), and kernel arguments.
-- Match KDE to the KDE-based image or GNOME to the GNOME-based image. Do not change both the base desktop and the session in one test.
-- Pin the currently booted deployment as described in the README. Confirm that you can access the boot menu.
+- Match the exact local development or published variant and its verified base digest to the target machine. Do not change the base family, GPU policy, and desktop session in one untracked step.
+- Pin the currently booted, known-good deployment using its actual index from `sudo ostree admin status` (`sudo ostree admin pin <index>`). Confirm that you can access the boot menu.
 - Back up important files to separate storage. Back up `/etc`, especially local system overrides, and `/var/home`, including hidden files and application settings.
 
 ### Optional read-only Btrfs home snapshot
@@ -35,7 +35,7 @@ Record the exact successful build digest, Bazzite base digest, Tessel source com
 
 - [ ] Game Mode starts normally after the rebase.
 - [ ] Controller, Wi-Fi, audio and GPU acceleration work in Game Mode.
-- [ ] `steamosctl get-valid-desktop-sessions` lists `tessel.desktop` and the original desktop session.
+- [ ] During temporary bring-up only, `steamosctl get-valid-desktop-sessions` lists `tessel.desktop` and the original session. The final no-fallback image must instead list Tessel and no KDE/GNOME fallback session.
 - [ ] `steamosctl get-default-desktop-session` returns `tessel.desktop`.
 - [ ] Steam's **Switch to Desktop** launches Tessel.
 - [ ] Tessel desktop is Wayland; display scaling, multi-monitor, refresh rate and VRR work as expected.
@@ -44,7 +44,7 @@ Record the exact successful build digest, Bazzite base digest, Tessel source com
 - [ ] Suspend/resume works on the target hardware.
 - [ ] Tessel’s **Return to Gaming Mode** menu entry returns to Steam (it uses the native Bazzite helper plus Tessel’s own compositor exit).
 - [ ] Repeat the Steam–Tessel round trip and reboot.
-- [ ] Plasma/GNOME fallback can still start through SDDM.
+- [ ] During temporary bring-up only, the original fallback can still start through SDDM. Final acceptance instead proves that no KDE/GNOME fallback session or desktop environment remains.
 
 Useful diagnostics, from the logged-in desktop user:
 
@@ -81,4 +81,4 @@ If a user setting has changed, recover the specific affected files from the back
 
 ## Exit criteria
 
-This project is ready for wider testing only when the build succeeds, the signed digest is verified, and both directions of the session switch work on real hardware. Keeping the original desktop is intentional during this phase. Removing it is a separate decision after runtime checks pass.
+Local hardware evaluation may begin with a recorded local development image. Wider testing or publication requires a successful future build, a verified signed digest, both directions of the session switch working on real hardware, and a final image with no KDE/GNOME fallback. Any original-desktop retention is temporary bring-up scaffolding and must be removed with evidence before publication.
