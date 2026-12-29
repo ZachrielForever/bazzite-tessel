@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+IMAGE_INFO=${IMAGE_INFO:-/usr/share/ublue-os/image-info.json}
+SDDM_CONF_DIR=${SDDM_CONF_DIR:-/etc/sddm.conf.d}
+SDDM_MAIN_CONF=${SDDM_MAIN_CONF:-/etc/sddm.conf}
+SESSION_DIR=${SESSION_DIR:-/usr/share/wayland-sessions}
+IMAGE_NAME=$(jq -er '."image-name"' < "$IMAGE_INFO")
+BUILD_DECK=$(jq -er '."build-deck"' < "$IMAGE_INFO")
+SESSION_MODE=$(jq -er '."tessel-session-mode"' < "$IMAGE_INFO")
+DESKTOP_SESSION=$(jq -er '."desktop-session"' < "$IMAGE_INFO")
+
+[[ "$IMAGE_NAME" == "bazzite-tessel-nvidia-open" ]] || {
+    echo "Unexpected image for Tessel desktop autologin: $IMAGE_NAME" >&2
+    exit 1
+}
+[[ "$BUILD_DECK" == "FALSE" && "$SESSION_MODE" == "desktop" ]] || {
+    echo "Tessel desktop autologin requires non-Deck desktop mode" >&2
+    exit 1
+}
+[[ "$DESKTOP_SESSION" == "tessel.desktop" && -f "$SESSION_DIR/$DESKTOP_SESSION" ]] || {
+    echo "Tessel desktop session is missing" >&2
+    exit 1
+}
+
+USER=$(id -nu 1000)
+mkdir -p "$SDDM_CONF_DIR"
+rm -f \
+    "$SDDM_CONF_DIR/zz-bazzite-autologin.conf" \
+    "$SDDM_CONF_DIR/zz-holo-autologin.conf" \
+    "$SDDM_CONF_DIR/zz-steamos-autologin.conf" \
+    "$SDDM_CONF_DIR/zzt-steamos-temp-login.conf" \
+    "$SDDM_CONF_DIR/steamos.conf" \
+    "$SDDM_CONF_DIR/99-plasma-setup.conf"
+
+cat > "$SDDM_CONF_DIR/zz-tessel-autologin.conf" <<EOF
+[Autologin]
+User=${USER}
+Session=${DESKTOP_SESSION}
+EOF
+
+config_paths=()
+[[ ! -e "$SDDM_MAIN_CONF" ]] || config_paths+=("$SDDM_MAIN_CONF")
+config_paths+=("$SDDM_CONF_DIR")
+find "${config_paths[@]}" -maxdepth 1 -newermt now \
+  -print -exec touch -h -m -d @0 {} +

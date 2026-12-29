@@ -1,0 +1,41 @@
+#!/usr/bin/bash
+# Download one named asset from build_files/download-pins.json and verify it.
+set -Eeuo pipefail
+
+if (( $# < 2 || $# > 3 )); then
+    echo "usage: verified-download PIN_NAME DESTINATION [PINS_JSON]" >&2
+    exit 2
+fi
+name=$1
+destination=$2
+pins=${3:-${DOWNLOAD_PINS:-/ctx/download-pins.json}}
+[[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+    echo "Invalid download pin name: $name" >&2; exit 2;
+}
+[[ -f "$pins" && ! -L "$pins" ]] || {
+    echo "Download pins are missing or not a regular file: $pins" >&2; exit 1;
+}
+url=$(jq -er --arg name "$name" '.[$name].url' "$pins")
+expected=$(jq -er --arg name "$name" '.[$name].sha256' "$pins")
+[[ "$url" == https://* ]] || {
+    echo "Download pin is not HTTPS: $name" >&2; exit 1;
+}
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+    echo "Download pin has an invalid SHA-256: $name" >&2; exit 1;
+}
+
+mkdir -p "$(dirname "$destination")"
+tmp=$(mktemp "${destination}.download.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+curl --fail --location --silent --show-error \
+    --retry 5 --retry-all-errors \
+    --proto '=https' --proto-redir '=https' \
+    --output "$tmp" "$url"
+actual=$(sha256sum "$tmp" | cut -d' ' -f1)
+[[ "$actual" == "$expected" ]] || {
+    echo "SHA-256 mismatch for $name: expected $expected, got $actual" >&2
+    exit 1
+}
+chmod 0644 "$tmp"
+mv -f -- "$tmp" "$destination"
+trap - EXIT

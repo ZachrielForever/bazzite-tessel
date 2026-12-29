@@ -1,0 +1,12 @@
+[Unit]
+Description=Enables Bazzite Tessel Mesa autologin
+Before=display-manager.service
+After=systemd-user-sessions.service accounts-daemon.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/test -f /usr/share/wayland-sessions/tessel.desktop
+ExecStart=/usr/libexec/bazzite-autologin
+
+[Install]
+RequiredBy=display-manager.service

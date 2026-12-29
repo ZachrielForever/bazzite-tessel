@@ -7,46 +7,48 @@ on:
     branches: [main]
     paths:
       - '.containerignore'
+      - '.gitmodules'
       - 'Containerfile'
+      - 'cosign.pub'
+      - 'secure_boot.der'
+      - 'Justfile'
+      - 'build.py'
+      - 'test_builder.py'
+      - 'build_files/**'
+      - 'firmware'
+      - 'firmware/**'
+      - 'just_scripts/**'
       - 'scripts/**'
+      - 'spec_files/**'
+      - 'steam_bootstrap/**'
       - 'system_files/**'
       - 'tests/**'
       - 'keys/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
-      tessel_ref:
-        description: "Tessel branch, tag or full commit from upstream"
-        default: main
-        required: true
-        type: string
-      base_desktop:
-        description: "Build from the matching Bazzite Deck desktop variant"
-        default: kde
+      variant:
+        description: "Reviewed source variant to build"
+        default: both
         required: true
         type: choice
         options:
-          - kde
-          - gnome
           - both
-      base_tag:
-        description: "Existing Bazzite Deck image tag (Fedora 45 only)"
-        default: stable
-        type: string
+          - bazzite-tessel-mesa
+          - bazzite-tessel-nvidia-open
+      tessel_ref:
+        description: "Full Tessel commit used for the RPM artifact (never a branch name)"
+        default: e490fd12ee56cc1178fe629facea10aee6d70ea4
         required: true
-
+        type: string
       rpm_reuse_run_id:
-        description: "Optional prior run ID with a successful RPM compile (image-only retry; uses that exact Tessel source)"
+        description: "Optional prior main-branch run with the identical builder and a successful RPM compile"
         required: false
         type: string
 
-# Verify every pull request targeting main. Main pushes matching build paths and
-# manual dispatches build local-proof images on ephemeral runners. Phase 0 deliberately
-# has no registry push, image signing, or moving-tag promotion.
 permissions:
   contents: read
 concurrency:
-  # Keep PR verification independent from long builds and isolate each ref/event.
   group: bazzite-tessel-${{ github.event_name }}-${{ github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
@@ -56,10 +58,14 @@ env:
 jobs:
   verify:
     name: Verify fixtures and workflow guards
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.json }}
+      tessel_commit: ${{ steps.matrix.outputs.tessel_commit }}
+      builder_image: ${{ steps.matrix.outputs.builder_image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -67,14 +73,34 @@ jobs:
       - name: Check shell syntax
         run: |
           set -euo pipefail
-          bash -n scripts/build-rpms.sh
-          bash -n scripts/install-tessel.sh
-          bash -n system_files/usr/libexec/bazzite-tessel-return-to-gamemode
+          find build_files scripts -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          bash -n system_files/tessel/mesa/usr/libexec/bazzite-tessel-return-to-gamemode
+          bash -n system_files/tessel/nvidia-open/usr/libexec/bazzite-tessel-autologin
+          bash -n system_files/deck/shared/usr/libexec/bazzite-autologin
+          bash -n system_files/deck/shared/usr/libexec/os-session-select
+          bash -n system_files/desktop/shared/usr/libexec/bazzite-user-setup
+          bash -n system_files/desktop/shared/usr/libexec/bazzite-hardware-setup
+          bash -n system_files/desktop/shared/usr/bin/bazzite-steam
+      - name: Check Python syntax
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          paths = [
+              Path("build.py"),
+              Path("test_builder.py"),
+              *Path("build_files/bazzite-tessel").glob("*.py"),
+              *Path("tests").glob("*.py"),
+          ]
+          for path in paths:
+              compile(path.read_bytes(), str(path), "exec")
+          print(f"Python syntax OK: {len(paths)} files")
+          PY
       - name: Validate workflow YAML
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y python3-yaml
+          sudo apt-get install -y python3-yaml just
           python3 - <<'PY'
           import yaml
 
@@ -82,9 +108,39 @@ jobs:
               workflow = yaml.safe_load(stream)
           if not isinstance(workflow, dict) or not isinstance(workflow.get("jobs"), dict):
               raise SystemExit("Workflow did not parse to a mapping with jobs")
+          print("Workflow jobs:", ", ".join(workflow["jobs"]))
           PY
+      - name: Check Just recipes
+        run: just just-check
+      - name: Run build orchestrator tests
+        run: python3 -m unittest -v test_builder.py
       - name: Run repository tests
         run: python3 -m unittest discover -s tests -v
+      - name: Emit reviewed matrix and input pins
+        id: matrix
+        env:
+          REQUESTED_VARIANT: ${{ inputs.variant || 'both' }}
+          REQUESTED_TESSEL: ${{ inputs.tessel_ref || '' }}
+        run: |
+          set -euo pipefail
+          python3 build.py pins > pins.json
+          python3 build.py matrix > matrix.json
+          if [[ "$REQUESTED_VARIANT" != both ]]; then
+            jq --arg variant "$REQUESTED_VARIANT" \
+              '.include |= map(select(.image == $variant))' matrix.json > matrix.filtered.json
+            [[ "$(jq '.include | length' matrix.filtered.json)" == 1 ]]
+            mv matrix.filtered.json matrix.json
+          fi
+          commit="$REQUESTED_TESSEL"
+          if [[ -z "$commit" ]]; then
+            commit=$(jq -r '.tessel_commit' pins.json)
+          fi
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          {
+            echo "json=$(jq -c '.include' matrix.json)"
+            echo "tessel_commit=$commit"
+            echo "builder_image=$(jq -r '.fedora_builder_image' pins.json)"
+          } >> "$GITHUB_OUTPUT"
 
   rpms:
     needs: verify
@@ -92,7 +148,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -106,7 +162,6 @@ jobs:
         run: |
           set -euo pipefail
           run_id="$REQUESTED_RUN"
-          # Explicit opt-in for integration-only pushes; ordinary pushes build fresh.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             run_id=$(jq -r '.head_commit.message // ""' "$GITHUB_EVENT_PATH" |
               sed -nE 's/^RPM-Reuse-Run:[[:space:]]+([0-9]+)[[:space:]]*$/\1/p')
@@ -116,8 +171,6 @@ jobs:
             exit 0
           fi
           [[ "$run_id" =~ ^[0-9]+$ && "$run_id" != "$GITHUB_RUN_ID" ]]
-          # Only reuse successful RPM compilation from this repository's own
-          # main-branch workflow. Failed image jobs are expected for retries.
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")
           jq -e --arg repo "$GITHUB_REPOSITORY" '
             .head_repository.full_name == $repo and
@@ -129,13 +182,8 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" |
             jq -e 'any(.jobs[]; .name == "rpms" and .conclusion == "success" and
               any(.steps[]; .name == "Build Tessel RPMs from upstream in Fedora 45" and .conclusion == "success"))' >/dev/null
-          previous_script=$(gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-rpms.sh?ref=$head" --jq .sha)
-          [[ "$previous_script" == "$(git hash-object scripts/build-rpms.sh)" ]] || {
-            echo "RPM builder changed; run a fresh compile instead." >&2; exit 1;
-          }
-          gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$head" --jq .content |
-            base64 -d > "$RUNNER_TEMP/previous-build.yml"
-          grep -Fx "  FEDORA_VERSION: \"$FEDORA_VERSION\"" "$RUNNER_TEMP/previous-build.yml"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-rpms.sh?ref=$head" --jq .sha)" == "$(git hash-object scripts/build-rpms.sh)" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/contents/build.py?ref=$head" --jq .sha)" == "$(git hash-object build.py)" ]]
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - name: Download previously compiled RPMs
         if: steps.reuse.outputs.run_id != ''
@@ -145,37 +193,11 @@ jobs:
           path: output/flat
           github-token: ${{ github.token }}
           run-id: ${{ steps.reuse.outputs.run_id }}
-      - name: Download prior Tessel source commit
-        if: steps.reuse.outputs.run_id != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: tessel-source-commit
-          path: output
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.reuse.outputs.run_id }}
-      - name: Validate reused RPM artifact and record provenance
-        if: steps.reuse.outputs.run_id != ''
-        env:
-          RUN_ID: ${{ steps.reuse.outputs.run_id }}
-          TESSEL_REF: ${{ inputs.tessel_ref || 'main' }}
-        run: |
-          set -euo pipefail
-          commit=$(cat output/tessel-commit.txt)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TESSEL_REF" == main || "$TESSEL_REF" == "$commit" ]] || {
-            echo "RPM retry uses the prior source commit; select main or specify $commit." >&2; exit 1;
-          }
-          (cd output/flat; sha256sum --strict -c SHA256SUMS)
-          printf 'Reused RPMs from run %s, Tessel source %s.\n' "$RUN_ID" "$commit" >> "$GITHUB_STEP_SUMMARY"
       - name: Make room on disposable runner
         if: steps.reuse.outputs.run_id == ''
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Check integration script syntax
-        run: |
-          bash -n scripts/build-rpms.sh
-          bash -n scripts/install-tessel.sh
       - name: Install Podman
         if: steps.reuse.outputs.run_id == ''
         run: |
@@ -184,20 +206,29 @@ jobs:
       - name: Build Tessel RPMs from upstream in Fedora 45
         if: steps.reuse.outputs.run_id == ''
         env:
-          TESSEL_REF: ${{ inputs.tessel_ref || 'main' }}
+          TESSEL_REF: ${{ needs.verify.outputs.tessel_commit }}
+          BUILDER_IMAGE: ${{ needs.verify.outputs.builder_image }}
         run: |
           set -euo pipefail
           mkdir -p output
-          sudo podman run --rm \
+          sudo /usr/bin/podman run --rm \
             -e "FEDORA_VERSION=$FEDORA_VERSION" -e "TESSEL_REF=$TESSEL_REF" \
             -e CARGO_BUILD_JOBS=2 \
-            -v "$PWD/scripts/build-rpms.sh:/build-rpms.sh:ro" \
-            -v "$PWD/output:/out" \
-            registry.fedoraproject.org/fedora:45 /bin/bash /build-rpms.sh
+            -v "$PWD/scripts/build-rpms.sh:/build-rpms.sh:ro,z" \
+            -v "$PWD/output:/out:rw,z" \
+            "$BUILDER_IMAGE" /bin/bash /build-rpms.sh
       - name: Fix artifact ownership
         if: always() && steps.reuse.outputs.run_id == ''
         run: |
           if [[ -d output ]]; then sudo chown -R "$(id -u):$(id -g)" output; fi
+      - name: Verify RPM artifact and provenance
+        env:
+          TESSEL_REF: ${{ needs.verify.outputs.tessel_commit }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          python3 build_files/bazzite-tessel/rpm_guard.py artifact output/flat "$TESSEL_REF" "$FEDORA_VERSION"
       - name: Upload RPM build logs
         if: always() && steps.reuse.outputs.run_id == ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -207,9 +238,10 @@ jobs:
             output/logs/
             output/rpm-manifest.txt
             output/tessel-commit.txt
+            output/tessel-patch-status.txt
           if-no-files-found: warn
           retention-days: 7
-      - name: Upload Fedora 45 binary RPMs
+      - name: Upload Fedora 45 binary RPMs and metadata
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tessel-f45-rpms
@@ -217,151 +249,160 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Upload upstream commit
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: tessel-source-commit
-          path: output/tessel-commit.txt
-          if-no-files-found: error
-          retention-days: 7
 
   image:
     needs: [verify, rpms]
     if: github.event_name != 'pull_request'
-    name: Image local proof (${{ matrix.desktop }})
+    name: Image local proof (${{ matrix.variant.image }})
     strategy:
       fail-fast: false
       matrix:
-        desktop: ${{ fromJSON((inputs.base_desktop == 'both' || github.event_name == 'push') && '["kde","gnome"]' || format('["{0}"]', inputs.base_desktop)) }}
+        variant: ${{ fromJSON(needs.verify.outputs.matrix) }}
     env:
-      BASE_DESKTOP: ${{ matrix.desktop }}
-      BASE_TAG: ${{ inputs.base_tag || 'stable' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
+      IMAGE: ${{ matrix.variant.image }}
+      EXPECTED_TESSEL_COMMIT: ${{ needs.verify.outputs.tessel_commit }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          submodules: recursive
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tessel-f45-rpms
           path: rpms
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: tessel-source-commit
-          path: metadata
       - name: Make room on disposable runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Install container tools
+      - name: Install container and RPM tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman skopeo jq
+          sudo apt-get install -y podman buildah skopeo jq rpm
+      - name: Verify container tool capabilities
+        run: |
+          set -euo pipefail
+          /usr/bin/podman --version
+          /usr/bin/buildah --version
+          actual=$(/usr/bin/podman version --format '{{.Client.Version}}')
+          minimum=5.3
+          oldest=$(printf '%s\n' "$minimum" "$actual" | sort -V | head -n1)
+          [[ "$oldest" == "$minimum" ]]
+          printf 'Podman %s supports image mounts required by rechunk\n' "$actual"
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: 'v3.1.3'
-      - name: Resolve and verify this desktop's Bazzite base
+      - name: Place Cosign in the root-owned tool path
+        run: sudo install -m 0755 "$(command -v cosign)" /usr/local/bin/cosign
+      - name: Resolve and verify this variant's external inputs
         run: |
           set -euo pipefail
-          [[ "$BASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
-          case "$BASE_DESKTOP" in
-            kde) base_repo=ghcr.io/ublue-os/bazzite-deck ;;
-            gnome) base_repo=ghcr.io/ublue-os/bazzite-deck-gnome ;;
-            *) exit 1 ;;
-          esac
-          base="$base_repo:$BASE_TAG"
-          base_digest=$(skopeo inspect --format '{{.Digest}}' "docker://$base")
-          [[ "$base_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          base_pinned="$base_repo@$base_digest"
-          # Bazzite signs with --new-bundle-format=false; newer OCI
-          # attestations are separate and use a certificate, not this key.
-          cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$base_pinned"
-          skopeo inspect "docker://$base_pinned" | jq -e '.Labels["containers.bootc"] == "1"'
           mkdir -p metadata
-          printf '%s\n' "$base_pinned" > metadata/base-image.txt
-          printf '%s\n' "$base" > metadata/base-image-request.txt
-          printf 'Verified base: `%s`\n' "$base_pinned" >> "$GITHUB_STEP_SUMMARY"
-      - name: Build and validate derivative
-        env:
-          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          python3 build.py resolve --image "$IMAGE" --sha "$GITHUB_SHA" --image-branch local > metadata/resolved.json
+          python3 build.py pins > metadata/pins.json
+          commit=$(cat rpms/tessel-commit.txt)
+          [[ "$commit" == "$EXPECTED_TESSEL_COMMIT" ]]
+          python3 build_files/bazzite-tessel/rpm_guard.py artifact rpms "$commit" "$FEDORA_VERSION" | tee metadata/artifact.json
+          base=$(jq -r '.base_image' metadata/resolved.json)
+          akmods=$(jq -r '.akmods_image' metadata/resolved.json)
+          akmods_extra=$(jq -r '.akmods_extra_image' metadata/resolved.json)
+          akmods_nvidia=$(jq -r '.akmods_nvidia_image' metadata/resolved.json)
+          brew=$(jq -r '.brew_image' metadata/resolved.json)
+          [[ "$base" == "$(jq -r '.base_image' metadata/pins.json)" ]]
+          [[ "$akmods" == "$(jq -r '.akmods_image' metadata/pins.json)" ]]
+          [[ "$akmods_extra" == "$(jq -r '.akmods_extra_image' metadata/pins.json)" ]]
+          [[ "$akmods_nvidia" == "$(jq -r '.akmods_nvidia_image' metadata/pins.json)" ]]
+          [[ "$brew" == "$(jq -r '.brew_image' metadata/pins.json)" ]]
+          : > metadata/verified-inputs.txt
+          for reference in "$base" "$akmods" "$akmods_extra" "$akmods_nvidia" "$brew"; do
+            [[ "$reference" =~ @sha256:[0-9a-f]{64}$ ]]
+            cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$reference" >/dev/null
+            printf '%s\n' "$reference" >> metadata/verified-inputs.txt
+          done
+          skopeo inspect "docker://$base" | jq -e '.Labels["containers.bootc"] == "1"' >/dev/null
+          printf 'Verified base: `%s`\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build raw source variant
         run: |
           set -euo pipefail
-          [[ "$BASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
-          commit=$(cat metadata/tessel-commit.txt)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          case "$BASE_DESKTOP" in
-            kde) base_repo=ghcr.io/ublue-os/bazzite-deck ;;
-            gnome) base_repo=ghcr.io/ublue-os/bazzite-deck-gnome ;;
-            *) echo "Invalid base desktop: $BASE_DESKTOP" >&2; exit 1 ;;
+          commit=$(cat rpms/tessel-commit.txt)
+          sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root RUNNER_TEMP="$RUNNER_TEMP" GITHUB_ACTIONS=true /usr/bin/python3 build.py build \
+            --container-mgr /usr/bin/podman \
+            --image "$IMAGE" \
+            --resolved-json metadata/resolved.json \
+            --tessel-rpms "$PWD/rpms" \
+            --tessel-commit "$commit" \
+            --tag "localhost/$IMAGE:raw"
+      - name: Rechunk into a local-proof OCI image
+        run: |
+          sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root RUNNER_TEMP="$RUNNER_TEMP" GITHUB_ACTIONS=true /usr/bin/python3 build.py rechunk \
+            --raw-image "$IMAGE:raw" \
+            --chunked-image "localhost/$IMAGE:local-proof"
+      - name: Validate local-proof image
+        run: |
+          set -euo pipefail
+          image="localhost/$IMAGE:local-proof"
+          commit=$(cat rpms/tessel-commit.txt)
+          sudo /usr/bin/podman image inspect "$image" > metadata/image-inspect.json
+          jq -e --arg commit "$commit" '.[0].Config.Labels |
+            ."containers.bootc" == "1" and
+            ."io.bazzite-tessel.proof-mode" == "bring-up" and
+            ."io.bazzite-tessel.commit" == $commit and
+            (has("ostree.final-diffid") | not) and
+            (has("ostree.commit") | not) and
+            (has("rpmostree.inputhash") | not)' metadata/image-inspect.json >/dev/null
+          sudo /usr/bin/podman run --rm --tmpfs /run --network none --entrypoint /usr/bin/bootc \
+            "$image" container lint
+          sudo /usr/bin/podman run --rm --entrypoint /usr/bin/bash "$image" -euo pipefail -c '
+            test -f /usr/share/wayland-sessions/tessel.desktop
+            test ! -e /usr/lib/systemd/user/bazzite-tessel-default-session.service
+            test ! -e /etc/xdg/autostart/bazzite-desktop-bootstrap.desktop
+            grep -q "^status=static-bring-up-checks-passed$" /usr/share/ublue-os/tessel/validation.txt
+            cat /usr/share/ublue-os/tessel/session-inventory.txt
+          '
+          case "$IMAGE" in
+            bazzite-tessel-mesa)
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q tessel-meta tessel-wc sddm steam gamescope
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/test "$image" \
+                -f /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop
+              ;;
+            bazzite-tessel-nvidia-open)
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/rpm "$image" -q tessel-meta tessel-wc sddm
+              sudo /usr/bin/podman run --rm --entrypoint /usr/bin/bash "$image" -euo pipefail -c '
+                test ! -e /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop
+                test ! -e /usr/share/steamos-manager/platform.toml
+                test ! -e /usr/bin/return-to-gamemode
+                test ! -e /etc/skel/.config/autostart/steam.desktop
+                test ! -e /etc/xdg/autostart/steam.desktop
+                test -s /usr/share/ublue-os/tessel/nvidia-modules.txt
+              '
+              ;;
+            *)
+              echo "Unexpected variant: $IMAGE" >&2
+              exit 1
+              ;;
           esac
-          base="$base_repo:$BASE_TAG"
-          [[ "$(cat metadata/base-image-request.txt)" == "$base" ]]
-          # Use the exact signed base resolved and verified by this job's preflight.
-          base_pinned=$(cat metadata/base-image.txt)
-          [[ "$base_pinned" == "$base_repo@"* ]]
-          base_digest=${base_pinned#*@}
-          [[ "$base_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          echo "Base: $base_pinned"
-          sudo podman build --format oci --pull=always \
-            --build-arg "BASE_IMAGE=$base_pinned" \
-            --build-arg "BASE_DESKTOP=$BASE_DESKTOP" \
-            --build-arg "FEDORA_VERSION=$FEDORA_VERSION" \
-            --build-arg "TESSEL_COMMIT=$commit" \
-            --build-arg "IMAGE_SOURCE=$IMAGE_SOURCE" \
-            --label "org.opencontainers.image.base.name=$base" \
-            --label "org.opencontainers.image.base.digest=$base_digest" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t localhost/bazzite-tessel:raw -f Containerfile .
-          # Preserve the upstream layers if the base is already a normal OCI
-          # bootc image, as current Chunkah Bazzite images should be. Legacy
-          # OSTree-commit labels refer to the original filesystem and cannot
-          # safely describe an image after adding packages.
-          sudo podman inspect localhost/bazzite-tessel:raw > "$RUNNER_TEMP/chunkah.json"
-          if jq -e '.[0].Config.Labels |
-              has("ostree.commit") or has("ostree.final-diffid") or has("rpmostree.inputhash")' \
-              "$RUNNER_TEMP/chunkah.json" >/dev/null; then
-            echo "Legacy OSTree metadata detected; rechunking"
-            # Match the digest used by upstream Bazzite's build.py.
-            chunkah=quay.io/coreos/chunkah:latest@sha256:8b56578258d1d10d3e1c7b0f71a4d05317c5fde331c4f483576a1b60e65f0cea
-            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-identity-regexp '^https://github\.com/coreos/chunkah/' "$chunkah"
-            sudo podman run --rm \
-              --mount type=image,src=localhost/bazzite-tessel:raw,target=/chunkah \
-              -v "$RUNNER_TEMP/chunkah.json:/chunkah-config.json:ro" \
-              "$chunkah" build --verbose --compressed --max-layers 256 \
-                --prune /sysroot/ --prune /run/ \
-                --label ostree.commit- --label ostree.final-diffid- \
-                --label rpmostree.inputhash- --config /chunkah-config.json \
-                --tag localhost/bazzite-tessel:local-proof | sudo podman load
-          else
-            echo "Base has ordinary OCI metadata; preserving upstream layers"
-            sudo podman tag localhost/bazzite-tessel:raw localhost/bazzite-tessel:local-proof
-          fi
-          sudo podman image inspect localhost/bazzite-tessel:local-proof |
-            jq -e '.[0].Config.Labels |
-              ."containers.bootc" == "1" and
-              (has("ostree.final-diffid") | not) and
-              (has("ostree.commit") | not) and
-              (has("rpmostree.inputhash") | not)'
-          sudo podman run --rm --tmpfs /run --network none --entrypoint /usr/bin/bootc \
-            localhost/bazzite-tessel:local-proof container lint
-          sudo podman run --rm --entrypoint /usr/bin/rpm \
-            localhost/bazzite-tessel:local-proof -q tessel-meta tessel-wc sddm steam
-          case "$BASE_DESKTOP" in
-            kde) fallback=plasma.desktop ;;
-            gnome) fallback=gnome.desktop ;;
-          esac
-          sudo podman run --rm --entrypoint /usr/bin/test \
-            localhost/bazzite-tessel:local-proof -f "/usr/share/wayland-sessions/$fallback"
+      - name: Record local-proof summary
+        run: |
+          set -euo pipefail
+          base=$(jq -r '.base_image' metadata/resolved.json)
+          commit=$(cat rpms/tessel-commit.txt)
           {
-            echo "### Bazzite Tessel local proof ($BASE_DESKTOP base)"
+            echo "### Bazzite Tessel local proof ($IMAGE)"
             echo
-            echo "- Bazzite base: \`$base_pinned\`"
+            echo "- Verified base: \`$base\`"
             echo "- Tessel source: \`$commit\`"
-            echo "- Validation: bootc lint and package/session checks passed"
+            echo "- Validation: bootc lint and variant static checks passed"
+            echo "- Proof mode: bring-up; no-fallback package manifest and VM runtime validation remain pending"
             echo "- Publication: disabled; image was not pushed, signed, or promoted"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload local-proof metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: local-proof-${{ matrix.variant.image }}
+          path: metadata/
+          if-no-files-found: error
+          retention-days: 7

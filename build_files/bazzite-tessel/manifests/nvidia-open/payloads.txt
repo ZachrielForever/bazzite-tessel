@@ -1,0 +1,2 @@
+usr/libexec/bazzite-tessel-autologin
+usr/lib/systemd/system/bazzite-tessel-autologin.service

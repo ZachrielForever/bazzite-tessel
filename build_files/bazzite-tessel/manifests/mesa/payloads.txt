@@ -1,0 +1,2 @@
+usr/libexec/bazzite-tessel-return-to-gamemode
+usr/share/applications/bazzite-tessel-return-to-game-mode.desktop
