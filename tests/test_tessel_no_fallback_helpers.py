@@ -2160,6 +2160,35 @@ class WriteSafetyTests(unittest.TestCase):
             displays.chmod(0o666)
             with self.assertRaises(static_policy.PolicyError):
                 static_policy.validate_write_safety(root, **owner)
+    def test_image_info_is_required_only_after_the_tessel_stage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root)
+            owner = {"owner_uid": os.geteuid(), "owner_gid": os.getegid()}
+            image_info = root / "usr/share/ublue-os/image-info.json"
+            image_info.unlink()
+            checked = static_policy.validate_write_safety(
+                root, **owner, validation_stage="tessel-stage",
+            )
+            self.assertNotIn("usr/share/ublue-os/image-info.json", checked)
+            for stage in ("post-cleanup", None):
+                with self.subTest(stage=stage):
+                    kwargs = dict(owner)
+                    if stage is not None:
+                        kwargs["validation_stage"] = stage
+                    with self.assertRaisesRegex(static_policy.PolicyError, "image-info.json"):
+                        static_policy.validate_write_safety(root, **kwargs)
+            with self.assertRaisesRegex(static_policy.PolicyError, "unknown no-fallback validation stage"):
+                static_policy.validate_write_safety(
+                    root, **owner, validation_stage="unknown",
+                )
+            image_info.write_text("{}\n")
+            image_info.chmod(0o644)
+            checked = static_policy.validate_write_safety(
+                root, **owner, validation_stage="post-cleanup",
+            )
+            self.assertIn("usr/share/ublue-os/image-info.json", checked)
+
     def test_write_safety_checks_session_and_pam_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2197,6 +2226,13 @@ class PostCleanupTests(unittest.TestCase):
 
     def test_validation_stages_have_distinct_evidence_paths(self):
         script = (STAGE / "05-no-fallback-validate.sh").read_text()
+        self.assertIn(
+            'static_policy.py / "${TESSEL_SESSION_MODE}" "${validation_stage}"',
+            script,
+        )
+        self.assertIn("image_info_required=false", script)
+        self.assertIn("image_info_required=true", script)
+        self.assertIn("image_info_required=${image_info_required}", script)
         for name in (
             "no-fallback-post-finalize-rpm.txt",
             "no-fallback-post-cleanup-rpm.txt",

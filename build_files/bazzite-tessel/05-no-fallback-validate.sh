@@ -11,12 +11,14 @@ trap 'rm -rf -- "$work"' EXIT
 validation_stage=${TESSEL_VALIDATION_STAGE:-tessel-stage}
 case "$validation_stage" in
     tessel-stage)
+        image_info_required=false
         rpm_output="$metadata/no-fallback-post-finalize-rpm.txt"
         verify_output="$metadata/no-fallback-post-finalize-rpm-verify.json"
         policy_output="$metadata/no-fallback-static-policy.json"
         validation_output="$metadata/no-fallback-validation-tessel-stage.txt"
         ;;
     post-cleanup)
+        image_info_required=true
         rpm_output="$metadata/no-fallback-post-cleanup-rpm.txt"
         verify_output="$metadata/no-fallback-post-cleanup-rpm-verify.json"
         policy_output="$metadata/no-fallback-post-cleanup-static-policy.json"
@@ -39,7 +41,7 @@ grep -Fq 'post_package_count=2410' "$metadata/no-fallback-status.txt"
 cp "$work/current-rpm.txt" "$rpm_output"
 cp "$work/rpm-verify.json" "$verify_output"
 
-python3 /ctx/bazzite-tessel/static_policy.py / "${TESSEL_SESSION_MODE}" \
+python3 /ctx/bazzite-tessel/static_policy.py / "${TESSEL_SESSION_MODE}" "${validation_stage}" \
     > "$policy_output"
 
 # The display-manager alias and generated-config dependency must be exact.
@@ -155,6 +157,7 @@ esac
 cat > "$metadata/validation.txt" <<EOF
 status=static-no-fallback-checks-passed
 validation_stage=${validation_stage}
+image_info_required=${image_info_required}
 image=${IMAGE_NAME}
 mode=${TESSEL_SESSION_MODE}
 proof=${TESSEL_PROOF_MODE}

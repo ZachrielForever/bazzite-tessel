@@ -691,13 +691,22 @@ def validate_wallpapers(root: Path) -> list[str]:
     return sorted(links)
 
 
-def validate_write_safety(root: Path, *, owner_uid: int = 0, owner_gid: int = 0) -> list[str]:
+def validate_write_safety(
+    root: Path,
+    *,
+    owner_uid: int = 0,
+    owner_gid: int = 0,
+    validation_stage: str = "post-cleanup",
+) -> list[str]:
     """Check the root-owned, non-writable boundaries used by login helpers.
 
     The ownership arguments exist for disposable non-root fixtures; production
     validation uses the default root UID/GID.  No caller-controlled path or
-    environment value is accepted here.
+    environment value is accepted here.  Producer image-info.json is created
+    after the Tessel stage, so only post-cleanup requires that one file.
     """
+    if validation_stage not in {"tessel-stage", "post-cleanup"}:
+        raise PolicyError(f"unknown no-fallback validation stage: {validation_stage}")
     checked: set[str] = set()
 
     def check_directory(relative: str, *, required: bool) -> bool:
@@ -775,9 +784,12 @@ def validate_write_safety(root: Path, *, owner_uid: int = 0, owner_gid: int = 0)
         "usr/share/ublue-os/tessel/appearance-migration.json",
         "usr/share/ublue-os/tessel/image-metadata.jq",
         "usr/share/ublue-os/tessel/image_metadata.py",
-        "usr/share/ublue-os/image-info.json",
         "usr/lib/tessel/tessel-login-helper",
     ):
+        check_ancestors(relative, required=True)
+        check_file(relative, required=True)
+    if validation_stage == "post-cleanup":
+        relative = "usr/share/ublue-os/image-info.json"
         check_ancestors(relative, required=True)
         check_file(relative, required=True)
 
@@ -834,8 +846,17 @@ def validate_write_safety(root: Path, *, owner_uid: int = 0, owner_gid: int = 0)
     return sorted(checked)
 
 
-def validate_all(root: Path, mode: str) -> dict:
+def validate_all(
+    root: Path,
+    mode: str,
+    *,
+    validation_stage: str = "post-cleanup",
+) -> dict:
+    if validation_stage not in {"tessel-stage", "post-cleanup"}:
+        raise PolicyError(f"unknown no-fallback validation stage: {validation_stage}")
     return {
+        "validation_stage": validation_stage,
+        "image_info_required": validation_stage == "post-cleanup",
         "sessions": validate_sessions(root, mode),
         "portals": validate_portals(root),
         "presets": validate_presets(root),
@@ -844,15 +865,16 @@ def validate_all(root: Path, mode: str) -> dict:
         "helpers": validate_helpers(root, mode),
         "staged_guards": validate_staged_guards(root, mode),
         "wallpaper_links": validate_wallpapers(root),
-        "write_safety": validate_write_safety(root),
+        "write_safety": validate_write_safety(root, validation_stage=validation_stage),
     }
 
 
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) != 3:
-            raise PolicyError("usage: static_policy.py ROOT deck|desktop")
-        result = validate_all(Path(argv[1]), argv[2])
+        if len(argv) not in {3, 4}:
+            raise PolicyError("usage: static_policy.py ROOT deck|desktop [tessel-stage|post-cleanup]")
+        validation_stage = argv[3] if len(argv) == 4 else "post-cleanup"
+        result = validate_all(Path(argv[1]), argv[2], validation_stage=validation_stage)
     except (PolicyError, OSError) as error:
         print(f"Static no-fallback policy failed: {error}", file=sys.stderr)
         return 1
