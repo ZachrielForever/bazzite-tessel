@@ -1,0 +1,3 @@
+# Keep Tessel's user services; do not enable KDE remote-desktop fallback.
+enable tessel-clipboard.service
+disable app-org.kde.krdpserver.service

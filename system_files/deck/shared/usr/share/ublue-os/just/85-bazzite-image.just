@@ -143,7 +143,21 @@ configure-override-videos ACTION="":
 restore-virtual-keyboard:
     #!/usr/bin/bash
     IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-    BASE_IMAGE_NAME=$(jq -r '."base-image-name"' < $IMAGE_INFO)
+    METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+    if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+      echo "Valid, complete Tessel image metadata is required; refusing legacy keyboard configuration" >&2
+      exit 1
+    fi
+    IFS=$'\t' read -r \
+      IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+      TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+      FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+        METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+    case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *) exit 1 ;; esac
+    if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+      echo "Tessel manages its own keyboard; no Plasma virtual-keyboard setting is needed."
+      exit 0
+    fi
     if [[ ${BASE_IMAGE_NAME} == 'silverblue' ]]; then
       gnome-extensions disable block-caribou-36@lxylxy123456.ercli.dev
     else

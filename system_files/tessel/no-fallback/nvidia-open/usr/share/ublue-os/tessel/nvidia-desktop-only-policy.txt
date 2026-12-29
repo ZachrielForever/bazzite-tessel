@@ -1,0 +1,6 @@
+image=bazzite-tessel-nvidia-open
+session=tessel-only
+game_mode_pairing=disabled
+nested_desktop=retired
+automatic_steamos_session_switching=not-applicable
+runtime_validation=pending

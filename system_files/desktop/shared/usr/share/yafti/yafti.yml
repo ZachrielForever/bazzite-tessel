@@ -642,7 +642,7 @@ screens:
         title: "Set Default Deck Login Mode"
         description: "Change whether your Deck/HTPC logs start in Game Mode or Desktop"
         status_script: |
-          steamosctl get-default-login-mode
+          ujust deck-session-status
         options:
           - id: "set-to-game-mode"
             label: "Set to Game Mode"

@@ -10,7 +10,20 @@ _disable-ntfs-service:
 _install-system-flatpaks:
     #!/usr/bin/bash
     IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-    BASE_IMAGE_NAME=$(jq -r '."base-image-name"' < $IMAGE_INFO)
+    METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+    if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+        echo "Valid, complete Tessel image metadata is required; refusing legacy Flatpak selection" >&2
+        exit 1
+    fi
+    IFS=$'\t' read -r \
+        IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+        TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+        FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+          METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+    if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+        echo "No KDE/GNOME Flatpak bundle is approved for Tessel; install only reviewed Flatpaks." >&2
+        exit 64
+    fi
     if [[ ${BASE_IMAGE_NAME} == 'silverblue' ]]; then
         FLATPAKS="gnome_flatpaks/flatpaks"
     else

@@ -7,11 +7,53 @@ if [ "${EUID:-$(id -u)}" -lt 1000 ]; then
 fi
 
 IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-IMAGE_NAME=$(jq -er '."image-name"' < "$IMAGE_INFO")
-BASE_IMAGE_NAME=$(jq -er '."base-image-name"' < "$IMAGE_INFO")
-BUILD_DECK=$(jq -er '."build-deck"' < "$IMAGE_INFO")
-DESKTOP_ENVIRONMENT=$(jq -er '."desktop-environment"' < "$IMAGE_INFO")
-FEDORA_VERSION=$(jq -er '."fedora-version"' < "$IMAGE_INFO")
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+# Parse and type-check the complete shared metadata tuple before doing any
+# setup.  Parseable but contradictory JSON must never select a legacy KDE/GNOME
+# branch in a no-fallback image.  Hardware setup uses this same filter.
+if ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+  echo "Valid, complete Tessel image metadata is required; refusing user setup" >&2
+  exit 1
+fi
+IFS=$'\t' read -r \
+  IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+  TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+  FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+    METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *)
+  echo "Unsupported Tessel proof mode; refusing user setup" >&2
+  exit 1
+  ;;
+esac
+if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+  case "$IMAGE_NAME" in
+    bazzite-tessel-mesa)
+      EXPECTED_BUILD_DECK=TRUE
+      EXPECTED_BUILD_NVIDIA=FALSE
+      EXPECTED_SESSION_MODE=deck
+      ;;
+    bazzite-tessel-nvidia-open)
+      EXPECTED_BUILD_DECK=FALSE
+      EXPECTED_BUILD_NVIDIA=TRUE
+      EXPECTED_SESSION_MODE=desktop
+      ;;
+    *)
+      echo "Unsupported image for Tessel user setup: $IMAGE_NAME" >&2
+      exit 1
+      ;;
+  esac
+  if [[ "$BASE_IMAGE_NAME" != "kinoite" ||
+        "$BUILD_DECK" != "$EXPECTED_BUILD_DECK" ||
+        "$BUILD_NVIDIA" != "$EXPECTED_BUILD_NVIDIA" ||
+        "$BUILD_TESSEL" != "TRUE" ||
+        "$TESSEL_SESSION_MODE" != "$EXPECTED_SESSION_MODE" ||
+        "$DESKTOP_ENVIRONMENT" != "tessel" ||
+        "$DESKTOP_SESSION" != "tessel.desktop" ||
+        "$FEDORA_VERSION" != "45" ]]; then
+    echo "Inconsistent no-fallback image metadata; refusing legacy user setup" >&2
+    exit 1
+  fi
+fi
 
 SYS_ID="$(/usr/libexec/hwsupport/sysid)"
 # DMI is optional in VMs; an empty vendor disables vendor-specific fixups.
@@ -53,7 +95,9 @@ if ! pkexec /usr/libexec/bazzite-privileged-user-setup "$USER"; then
   exit 1
 fi
 
-if [[ $BASE_IMAGE_NAME =~ "kinoite" && $DESKTOP_ENVIRONMENT != "tessel" ]]; then
+if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+  echo 'Running setup for Tessel; preserving the saved session choice.'
+elif [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && $BASE_IMAGE_NAME =~ "kinoite" && $DESKTOP_ENVIRONMENT != "tessel" ]]; then
   echo 'Running setup for Kinoite'
 
   if [[ $BUILD_DECK == "TRUE" ]]; then
@@ -94,7 +138,7 @@ if [[ $BASE_IMAGE_NAME =~ "kinoite" && $DESKTOP_ENVIRONMENT != "tessel" ]]; then
       touch "$BAZZITE_CONFIG_DIR/framework-initialized"
     fi
   fi
-elif [[ $DESKTOP_ENVIRONMENT == "gnome" ]]; then
+elif [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && $DESKTOP_ENVIRONMENT == "gnome" ]]; then
   echo 'Running setup for Silverblue'
 
   echo "Enabling Bazaar Integration extension"
@@ -211,9 +255,75 @@ if [[ $BUILD_DECK == "TRUE" ]]; then
     systemctl --user mask steamos-manager-configure-cecd.service
   fi
 
-  # Migrate only the persisted desktop-session value. The user's Game Mode /
-  # Desktop Mode login choice is separate and is never reset here.
-  if [[ $DESKTOP_ENVIRONMENT == "tessel" ]]; then
+  # Migrate only exact, approved desktop-file aliases.  The typed status
+  # preserves absent, null, sentinel-like, non-string, and unapproved values;
+  # no lossy plain-text sentinel or whitespace normalization is involved.
+  if [[ $DESKTOP_ENVIRONMENT == "tessel" && $TESSEL_PROOF_MODE == "no-fallback-static" ]]; then
+    # The boot-time greetd generator recovers unloadable appearance state
+    # before user setup and disables autologin. If reading still fails, never
+    # invoke the helper with guessed state or record setup as complete.
+    if ! SESSION_STATUS=$(/usr/libexec/bazzite-tessel-session-choice status); then
+      echo "Cannot read Tessel's typed session status; setup was not completed" >&2
+      exit 1
+    fi
+    if ! SESSION_ACTION=$(jq -er -s '
+      if length != 1 then error("expected one session-status document") else .[0] end
+      | if type != "object" then error("session status must be an object") else . end
+      | if (.saved_choice | type) != "boolean"
+           or (.saved_choice_valid | type) != "boolean"
+           or (.saved_value_type | type) != "string"
+           or (.allowed_sessions | type) != "array"
+           or (.allowed_sessions | length) == 0
+           or any(.allowed_sessions[]; type != "string")
+           or (.cas_schema != 1)
+           or (.cas_expected | type) != "object"
+           or (.cas_expected | keys) != ["background_color", "blur_strength", "clock_24h", "default_session", "idle_seconds", "picture", "placement", "transparency"]
+           or (has("saved_value") | not)
+        then error("invalid typed session status")
+        else .
+        end
+      | if (.saved_choice == true and .saved_value_type == "missing")
+           or (.saved_choice == false and .saved_value_type != "missing")
+           or (.saved_choice == false and .saved_choice_valid == true)
+        then error("contradictory saved-choice presence")
+        else .
+        end
+      | if (.saved_choice | not) or .saved_choice_valid then "preserve"
+        elif .saved_value_type == "string" and .saved_value == "tessel.desktop"
+             and (.allowed_sessions | index("tessel") != null) then "set\ttessel"
+        elif .saved_value_type == "string" and .saved_value == "gamescope-session-ogui-steam.desktop"
+             and (.allowed_sessions | index("gamescope-session-ogui-steam") != null)
+          then "set\tgamescope-session-ogui-steam"
+        elif .saved_value_type == "string" and .saved_value == "gamescope-session-steam.desktop"
+             and (.allowed_sessions | index("gamescope-session-steam") != null)
+          then "set\tgamescope-session-steam"
+        else "preserve"
+        end
+    ' <<< "$SESSION_STATUS"); then
+      echo "Invalid typed Tessel session status; setup was not completed" >&2
+      exit 1
+    fi
+    canonical_session=""
+    case "$SESSION_ACTION" in
+      preserve)
+        echo "Preserving the exact saved session state and greeter policy."
+        ;;
+      $'set\ttessel') canonical_session=tessel ;;
+      $'set\tgamescope-session-ogui-steam') canonical_session=gamescope-session-ogui-steam ;;
+      $'set\tgamescope-session-steam') canonical_session=gamescope-session-steam ;;
+      *)
+        echo "Unknown typed session migration action; setup was not completed" >&2
+        exit 1
+        ;;
+    esac
+    if [[ -n "$canonical_session" ]]; then
+      echo "Canonicalizing the approved session alias without changing its semantic choice."
+      if ! /usr/libexec/bazzite-tessel-session-choice set-cas "$canonical_session" <<< "$SESSION_STATUS"; then
+        echo "Approved Tessel alias migration failed; setup was not completed" >&2
+        exit 1
+      fi
+    fi
+  elif [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && $DESKTOP_ENVIRONMENT == "tessel" ]]; then
     if ! current_session=$(steamosctl get-default-desktop-session); then
       echo "Cannot read the persisted desktop session; setup was not completed" >&2
       exit 1
@@ -238,7 +348,7 @@ if [[ $BUILD_DECK == "TRUE" ]]; then
   if /usr/libexec/hwsupport/powerstation-hardware || \
     /usr/libexec/hwsupport/powerstation-htpc-hardware || \
     /usr/libexec/hwsupport/steamos-manager-hardware; then
-    if [[ $DESKTOP_ENVIRONMENT == "kde" ]]; then
+    if [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && $DESKTOP_ENVIRONMENT == "kde" ]]; then
       echo "Enabling TDP Control applet on KDE"
       qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
         const batteryApplet = "org.kde.plasma.battery";
@@ -278,7 +388,7 @@ if [[ $BUILD_DECK == "TRUE" ]]; then
           }
         }
       '
-    elif [[ $DESKTOP_ENVIRONMENT == "gnome" ]]; then
+    elif [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && $DESKTOP_ENVIRONMENT == "gnome" ]]; then
       echo "Enabling TDP Control & Add-to-Steam extension on GNOME"
       gnome-extensions enable add-to-steam@pupper.space
       gnome-extensions enable tdp-control@opengamingcollective.org

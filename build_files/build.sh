@@ -16,9 +16,18 @@ done
 [[ "${BUILD_TESSEL}" == "TRUE" ]] || {
     echo "Non-Tessel images are outside this repository's scope" >&2; exit 1;
 }
-[[ "${TESSEL_PROOF_MODE}" == "bring-up" ]] || {
-    echo "Only explicitly reviewed bring-up proofs are supported" >&2; exit 1;
-}
+case "${TESSEL_PROOF_MODE}" in
+    bring-up)
+        ;;
+    no-fallback-static)
+        [[ "${IMAGE_NAME}" == "bazzite-tessel-mesa" && "${TESSEL_SESSION_MODE}" == "deck" ]] || {
+            echo "The reviewed no-fallback manifest is currently Mesa-only" >&2; exit 1;
+        }
+        ;;
+    *)
+        echo "Unknown Tessel proof mode: ${TESSEL_PROOF_MODE}" >&2; exit 1
+        ;;
+esac
 [[ "${BASE_IMAGE_NAME}" == "kinoite" ]] || {
     echo "Only the kinoite base is supported" >&2; exit 1;
 }

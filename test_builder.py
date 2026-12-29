@@ -94,7 +94,7 @@ class ContainerContractTests(unittest.TestCase):
             return set(re.findall(r"^ARG ([A-Z_]+)", source, flags=re.MULTILINE))
 
         stage_args = {
-            "IMAGE_NAME", "IMAGE_VENDOR", "IMAGE_BRANCH", "BASE_IMAGE_NAME",
+            "IMAGE_NAME", "IMAGE_VENDOR", "IMAGE_BRANCH", "IMAGE_REF", "IMAGE_TAG", "BASE_IMAGE_NAME",
             "FEDORA_VERSION", "ARCH", "BASE_IMAGE", "AKMODS_IMAGE", "AKMODS_EXTRA_IMAGE",
             "AKMODS_NVIDIA_IMAGE", "BREW_IMAGE", "SHA_HEAD_SHORT", "VERSION_TAG", "VERSION_PRETTY",
             "KERNEL_FLAVOR", "NVIDIA_FLAVOR", "BUILD_DECK", "BUILD_NVIDIA",
@@ -329,6 +329,8 @@ class LocalOnlyCommandTests(unittest.TestCase):
         self.assertEqual(command[:2], ["podman", "build"])
         self.assertIn("--build-context=tessel-rpms=/tmp/reviewed-rpms", command)
         self.assertIn(f"--build-arg=TESSEL_COMMIT={TESSEL_SHA}", command)
+        self.assertIn("--build-arg=IMAGE_REF=containers-storage:localhost/bazzite-tessel-mesa:raw", command)
+        self.assertIn("--build-arg=IMAGE_TAG=raw", command)
         self.assertIn("--build-arg=BUILD_DECK=TRUE", command)
         self.assertIn("--build-arg=BUILD_NVIDIA=FALSE", command)
         self.assertIn("--tag", command)
@@ -340,6 +342,7 @@ class LocalOnlyCommandTests(unittest.TestCase):
             output = io.StringIO()
             resolve_args = b.build_parser().parse_args([
                 "resolve", "--image", "bazzite-tessel-mesa", "--sha", SHA,
+                "--tag", "localhost/bazzite-tessel-mesa:raw",
             ])
             with contextlib.redirect_stdout(output):
                 self.assertEqual(b.cmd_resolve(resolve_args), 0)
@@ -351,7 +354,13 @@ class LocalOnlyCommandTests(unittest.TestCase):
             with mock.patch.object(b, "verify_firmware", return_value=b.FIRMWARE_COMMIT), \
                     mock.patch.object(b, "run") as run:
                 self.assertEqual(b.cmd_build(args), 0)
+            bound = json.loads(resolved.read_text())
+            self.assertEqual(bound["local_image"], "localhost/bazzite-tessel-mesa:raw")
+            self.assertEqual(bound["image_ref"], "containers-storage:localhost/bazzite-tessel-mesa:raw")
+            self.assertEqual(bound["image_tag"], "raw")
             command = run.call_args.args[0]
+            self.assertIn("--build-arg=IMAGE_REF=containers-storage:localhost/bazzite-tessel-mesa:raw", command)
+            self.assertIn("--build-arg=IMAGE_TAG=raw", command)
             self.assertIn("--build-arg=BUILD_DECK=TRUE", command)
             self.assertIn("--build-arg=BUILD_NVIDIA=FALSE", command)
             self.assertIn(f"--build-arg=SHA_HEAD_SHORT={SHA[:7]}", command)
@@ -362,6 +371,7 @@ class LocalOnlyCommandTests(unittest.TestCase):
             output = io.StringIO()
             resolve_args = b.build_parser().parse_args([
                 "resolve", "--image", "bazzite-tessel-mesa", "--sha", SHA,
+                "--tag", "localhost/bazzite-tessel-mesa:raw",
             ])
             with contextlib.redirect_stdout(output):
                 self.assertEqual(b.cmd_resolve(resolve_args), 0)
@@ -370,6 +380,7 @@ class LocalOnlyCommandTests(unittest.TestCase):
                 "missing-labels", "empty-labels", "extra-label", "false-source",
                 "branch", "revision", "short-sha", "version", "pretty",
                 "created", "kernel", "nonstring", "missing-version",
+                "local-image", "image-ref", "image-tag",
             )
             for mutation in mutations:
                 with self.subTest(mutation=mutation):
@@ -400,6 +411,12 @@ class LocalOnlyCommandTests(unittest.TestCase):
                         data["build_args"]["IMAGE_VENDOR"] = 7
                     elif mutation == "missing-version":
                         del data["version"]
+                    elif mutation == "local-image":
+                        data["local_image"] = "localhost/bazzite-tessel-mesa:other"
+                    elif mutation == "image-ref":
+                        data["image_ref"] = "containers-storage:localhost/bazzite-tessel-mesa:other"
+                    elif mutation == "image-tag":
+                        data["image_tag"] = "other"
                     resolved.write_text(json.dumps(data))
                     args = self.build_args(
                         "--resolved-json", str(resolved),
@@ -416,6 +433,7 @@ class LocalOnlyCommandTests(unittest.TestCase):
             ("--sha", "main"),
             ("--kernel-evr", "fake-kernel"),
             ("--version", "44.local"),
+            ("--tag", "localhost/bazzite-tessel-nvidia-open:raw"),
         ):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 args = b.build_parser().parse_args(["resolve", *extra])
@@ -424,6 +442,8 @@ class LocalOnlyCommandTests(unittest.TestCase):
     def test_build_rejects_non_localhost_tag_and_mutable_tessel_ref(self):
         with self.assertRaises(ValueError):
             b.cmd_build(self.build_args("--tag", "ghcr.io/example/forbidden:raw"))
+        with self.assertRaises(ValueError):
+            b.cmd_build(self.build_args("--tag", "localhost/bazzite-tessel-nvidia-open:raw"))
         args = self.build_args("--tag", "localhost/bazzite-tessel-mesa:raw")
         args.tessel_commit = "main"
         with self.assertRaises(ValueError):

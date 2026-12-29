@@ -8,7 +8,16 @@ configure-waydroid ACTION="":
     #!/usr/bin/bash
     source /usr/lib/ujust/ujust.sh
     IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-    IMAGE_NAME=$(jq -r '."image-name"' < $IMAGE_INFO)
+    METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+    if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+      echo "Valid, complete Tessel image metadata is required; refusing Waydroid setup" >&2
+      exit 1
+    fi
+    IFS=$'\t' read -r \
+      IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+      TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+      FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+        METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
     OPTION={{ ACTION }}
     # Bazzite's NVIDIA images replace stock Waydroid (waydroid-nvidia). Two of the
     # options below do not apply there: the graphics stack is installed by

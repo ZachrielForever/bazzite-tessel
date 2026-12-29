@@ -1,0 +1,5 @@
+etc/gamescope-session-plus/sessions.d/steam
+etc/skel/Desktop/Return.desktop
+usr/bin/steamos-nested-desktop
+usr/libexec/bazzite-tessel-return-to-gamemode
+usr/share/applications/bazzite-tessel-return-to-game-mode.desktop

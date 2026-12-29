@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+# Staged Tessel nested-desktop candidate.  The pinned Gamescope binary must
+# confirm every required option before this launcher is allowed to run.
+set -Eeuo pipefail
+unset LD_PRELOAD
+
+if [[ -z "${STEAMOS_NESTED_DESKTOP_WIDTH:-}" && -z "${STEAMOS_NESTED_DESKTOP_HEIGHT:-}" ]]; then
+    # This Bazzite defaults file is retained independently of the removed KDE
+    # preset RPM; it contains resolution data, not Plasma commands.
+    defaults=/etc/default/steamos-nested-desktop
+    [[ -f "$defaults" && ! -L "$defaults" ]] || {
+        echo "Nested desktop defaults must be a regular non-symlink file" >&2
+        exit 1
+    }
+    source "$defaults"
+fi
+width=${STEAMOS_NESTED_DESKTOP_WIDTH:-1280}
+height=${STEAMOS_NESTED_DESKTOP_HEIGHT:-800}
+[[ "$width" =~ ^[1-9][0-9]{0,4}$ && "$height" =~ ^[1-9][0-9]{0,4}$ ]] || {
+    echo "Invalid nested desktop dimensions: ${width}x${height}" >&2
+    exit 64
+}
+[[ -n "${XDG_RUNTIME_DIR:-}" && -n "${WAYLAND_DISPLAY:-}" ]] || {
+    echo "Nested Tessel requires an active parent Wayland session" >&2
+    exit 1
+}
+
+help=$(/usr/bin/gamescope --help 2>&1 || true)
+for option in --backend --nested-width --nested-height --expose-wayland; do
+    grep -Fq -- "$option" <<< "$help" || {
+        echo "Pinned Gamescope does not advertise required option $option; nested Tessel is unsupported" >&2
+        exit 1
+    }
+done
+
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=tessel
+export XDG_CURRENT_DESKTOP='Tessel:wlroots'
+export DESKTOP_SESSION=tessel
+exec /usr/lib/tessel/tessel-start-session \
+    /usr/bin/gamescope \
+    --backend wayland \
+    --nested-width "$width" \
+    --nested-height "$height" \
+    --expose-wayland \
+    -- /usr/lib/tessel/tessel-session-launch \
+    --startup /usr/lib/tessel/tessel-session-transition

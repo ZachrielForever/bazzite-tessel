@@ -1,7 +1,17 @@
 #!/usr/bin/bash
 
 IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-BASE_IMAGE_NAME=$(jq -r '."base-image-name"' < $IMAGE_INFO)
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+    echo "Valid, complete Tessel image metadata is required; refusing legacy Steam dialogs" >&2
+    exit 1
+fi
+IFS=$'\t' read -r \
+    IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+    TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+    FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+      METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *) exit 1 ;; esac
 
 lang=$(locale | grep LANG | cut -d= -f2 | cut -d_ -f1)
 info_text=""
@@ -51,7 +61,9 @@ esac
 
 # Skip if there's no internet connection and Steam was updated at least once
 if [ ! -f $HOME/.local/share/Steam/steamclient.dll ] && ( curl --http1.1 -Ls https://store.steampowered.com/about | grep '<html' > /dev/null ); then
-    if [[ ${BASE_IMAGE_NAME} =~ "kinoite" ]]; then
+    if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+        zenity --info --icon=steam --text="$info_text"
+    elif [[ ${BASE_IMAGE_NAME} =~ "kinoite" ]]; then
         kdialog --title=Steam --icon=steam --msgbox="$info_text"
     elif [[ ${BASE_IMAGE_NAME} =~ "silverblue" ]]; then
         zenity --info --icon=steam --text="$info_text"

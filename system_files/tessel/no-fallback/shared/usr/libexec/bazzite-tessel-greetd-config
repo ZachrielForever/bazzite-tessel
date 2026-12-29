@@ -1,0 +1,669 @@
+#!/usr/bin/python3
+"""Generate staged Bazzite-Tessel greetd and runtime greeter configuration.
+
+Only fixed, allowlisted session launchers can reach [initial_session]. Bad or
+unapproved saved state degrades to the normal greeter; it is never evaluated as
+shell code. The normal [default_session] greeter is always retained.
+
+Tessel's greeter validates its appearance file and exits on invalid state. This
+generator therefore always gives it a complete, valid runtime --config file.
+Unloadable persisted state is recovered without inventing a session choice:
+autologin is disabled first, invalid bytes are preserved, and only then is the
+persisted file reset to a complete sentinel object so the normal helper can
+accept an exact CAS while the greeter remains available.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import shlex
+import stat
+import sys
+import tempfile
+import tomllib
+
+
+# Fixed system paths are intentional: this generator runs as root from a
+# systemd unit. Unit tests replace module constants in process; caller
+# environment variables cannot redirect the configuration or its output.
+IMAGE_INFO = Path("/usr/share/ublue-os/image-info.json")
+METADATA_MODULE = Path(__file__).resolve().parent.parent / "share/ublue-os/tessel/image_metadata.py"
+APPEARANCE = Path("/etc/tessel/login/appearance.json")
+DESKTOP_MARKER = Path("/etc/bazzite/desktop_autologin")
+DISABLE_AUTOLOGIN = Path("/etc/bazzite-tessel/disable-autologin")
+OUTPUT = Path("/run/bazzite-tessel/tessel-config.toml")
+RUNTIME_APPEARANCE = Path("/run/bazzite-tessel/appearance.json")
+RECOVERY_BACKUP_DIR = Path("/etc/tessel/login/recovery-backups")
+GREETER_START = "/usr/libexec/bazzite-tessel-start-greeter"
+USERNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
+SESSION_ALIASES = {
+    "tessel.desktop": "tessel",
+    "gamescope-session-ogui-steam.desktop": "gamescope-session-ogui-steam",
+    "gamescope-session-steam.desktop": "gamescope-session-steam",
+}
+FIELDS = (
+    "picture", "placement", "background_color", "blur_strength", "transparency",
+    "idle_seconds", "clock_24h", "default_session",
+)
+DEFAULTS = {
+    "picture": "/usr/share/wallpapers/tessel/slate-3840x2160.png",
+    "placement": "fill",
+    "background_color": "#161820",
+    "blur_strength": 50,
+    "transparency": 5,
+    "idle_seconds": 30,
+    "clock_24h": False,
+    "default_session": "tessel",
+}
+RECOVERY_APPEARANCE = {
+    **DEFAULTS,
+    "picture": "",
+    "default_session": "__recovery_invalid__",
+}
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode) and not path.is_symlink()
+    except FileNotFoundError:
+        return False
+
+
+def strict_json_loads(text: str):
+    """Match serde_json parsing before duplicate keys collapse."""
+    def constant(value: str):
+        raise ConfigError(f"non-standard JSON constant: {value}")
+
+    def integer(value: str) -> int:
+        digits = value[1:] if value.startswith("-") else value
+        if len(digits) > 20:
+            raise ConfigError("JSON integer is outside serde_json's supported range")
+        try:
+            number = int(value)
+        except (ValueError, OverflowError) as error:
+            raise ConfigError("JSON integer is outside serde_json's supported range") from error
+        if not -(1 << 63) <= number <= (1 << 64) - 1:
+            raise ConfigError("JSON integer is outside serde_json's supported range")
+        return number
+
+    def floating(value: str) -> float:
+        try:
+            number = float(value)
+        except (ValueError, OverflowError) as error:
+            raise ConfigError("JSON number is outside the finite floating-point range") from error
+        if not math.isfinite(number):
+            raise ConfigError("JSON number is outside the finite floating-point range")
+        return number
+
+    def validate_depth() -> None:
+        # Lex enough JSON to count every container token, including values that
+        # a later duplicate key replaces. Strings and escaped quotes are skipped.
+        depth = 0
+        in_string = False
+        escaped = False
+        for char in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char in "[{":
+                depth += 1
+                if depth > 127:
+                    raise ConfigError("JSON recursion limit exceeded")
+            elif char in "]}":
+                depth -= 1
+
+    def encode_string(value: str) -> None:
+        try:
+            value.encode("utf-8", "strict")
+        except UnicodeError as error:
+            raise ConfigError("JSON string contains an unpaired surrogate") from error
+
+    def validate_unicode(item) -> None:
+        pending = [item]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, str):
+                encode_string(current)
+            elif isinstance(current, list):
+                pending.extend(current)
+            elif isinstance(current, dict):
+                # This object's hook has already checked every pair before
+                # dict(pairs) collapsed duplicates; do not traverse it again.
+                continue
+
+    def object_pairs(pairs):
+        for key, child in pairs:
+            encode_string(key)
+            validate_unicode(child)
+        return dict(pairs)
+
+    validate_depth()
+    value = json.loads(
+        text,
+        parse_constant=constant,
+        parse_int=integer,
+        parse_float=floating,
+        object_pairs_hook=object_pairs,
+    )
+    validate_unicode(value)
+    return value
+
+
+def read_json(path: Path, *, optional: bool = False) -> dict:
+    if optional:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+    if not regular_file(path):
+        raise ConfigError(f"expected a regular non-symlink JSON file: {path}")
+    try:
+        value = strict_json_loads(path.read_text(encoding="utf-8"))
+    except ConfigError:
+        raise
+    except (OSError, UnicodeError, ValueError, RecursionError) as error:
+        raise ConfigError(f"cannot read JSON {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ConfigError(f"JSON root is not an object: {path}")
+    return value
+
+
+def validated_metadata(info: dict) -> dict[str, str]:
+    """Load the fixed shared validator and require the complete variant tuple."""
+    try:
+        namespace = runpy.run_path(str(METADATA_MODULE))
+        return namespace["validate_no_fallback"](info)
+    except Exception as error:
+        raise ConfigError(f"invalid complete image metadata: {error}") from error
+
+
+def allowed_sessions(image: str, mode: str) -> set[str]:
+    if image == "bazzite-tessel-mesa" and mode == "deck":
+        return {"tessel", "gamescope-session-ogui-steam", "gamescope-session-steam"}
+    if image == "bazzite-tessel-nvidia-open" and mode == "desktop":
+        return {"tessel"}
+    raise ConfigError(f"unsupported image/session combination: {image}/{mode}")
+
+
+def marker_state(path: Path, *, disable_marker: bool = False) -> str:
+    """Return missing/valid/invalid/present without following symlinks.
+
+    Any directory entry for the disable marker fails closed. The desktop
+    marker must be a regular non-symlink file; damaged entries select the
+    greeter rather than silently choosing Game Mode.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError as error:
+        print(f"Cannot inspect autologin marker {path}: {error}", file=sys.stderr)
+        return "invalid"
+    if disable_marker:
+        return "present"
+    return "valid" if stat.S_ISREG(info.st_mode) else "invalid"
+
+
+def saved_session(appearance: dict, allowed: set[str], image: str) -> str | None:
+    if marker_state(DISABLE_AUTOLOGIN, disable_marker=True) != "missing":
+        return None
+    if "default_session" in appearance:
+        # An explicit null or any other present but invalid value must never
+        # fall through to the missing-key marker policy.
+        saved = appearance["default_session"]
+        if isinstance(saved, str) and saved in allowed:
+            return saved
+        print(f"Ignoring invalid saved Tessel session; using the greeter: {saved!r}", file=sys.stderr)
+        return None
+    if image == "bazzite-tessel-mesa":
+        desktop_state = marker_state(DESKTOP_MARKER)
+        if desktop_state == "missing":
+            return "gamescope-session-ogui-steam"
+        if desktop_state != "valid":
+            print(f"Ignoring invalid desktop autologin marker: {DESKTOP_MARKER}", file=sys.stderr)
+            return None
+    return "tessel"
+
+
+def login_username() -> str | None:
+    try:
+        username = pwd.getpwuid(1000).pw_name
+    except KeyError:
+        print("UID 1000 is unavailable; starting the greeter without autologin", file=sys.stderr)
+        return None
+    if USERNAME.fullmatch(username) is None:
+        print(f"Unsafe login username; starting the greeter without autologin: {username!r}", file=sys.stderr)
+        return None
+    return username
+
+
+def render_config(session: str | None, username: str | None) -> str:
+    fixed_sessions = {"tessel", "gamescope-session-ogui-steam", "gamescope-session-steam"}
+    if session is not None and session not in fixed_sessions:
+        raise ConfigError(f"unapproved initial session: {session!r}")
+    if username is not None and USERNAME.fullmatch(username) is None:
+        raise ConfigError(f"unsafe login username: {username!r}")
+    lines = [
+        "[terminal]",
+        "vt = 1",
+        "switch = true",
+        "",
+        "[general]",
+        'service = "bazzite-tessel-login"',
+        "source_profile = false",
+        'runfile = "/run/tessel-login.run"',
+        "",
+        "[default_session]",
+        f"command = {json.dumps(GREETER_START)}",
+        'user = "greetd"',
+        'service = "greetd-greeter"',
+    ]
+    if session is not None and username is not None:
+        # session is allowlisted above and contains no shell metacharacters.
+        command = shlex.join(["/usr/libexec/bazzite-tessel-initial-session", session])
+        lines.extend([
+            "",
+            "[initial_session]",
+            f"command = {json.dumps(command)}",
+            f"user = {json.dumps(username)}",
+            'service = "bazzite-tessel-login"',
+        ])
+    text = "\n".join(lines) + "\n"
+    parsed = tomllib.loads(text)
+    if parsed["default_session"]["command"] != GREETER_START:
+        raise ConfigError("greeter command changed during config generation")
+    if session is None and "initial_session" in parsed:
+        raise ConfigError("unexpected initial session in greeter-only config")
+    return text
+
+
+def prepare_parent(parent: Path, mode: int | None = None) -> None:
+    if parent.is_symlink():
+        raise ConfigError(f"runtime config parent is a symlink: {parent}")
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or parent.is_symlink():
+        raise ConfigError(f"runtime config parent is not a real directory: {parent}")
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+        raise ConfigError(f"runtime config parent has unsafe ownership/mode: {parent}")
+    if mode is not None:
+        if mode & 0o022:
+            raise ConfigError(f"unsafe requested parent mode for {parent}: {oct(mode)}")
+        os.chmod(parent, mode)
+        info = parent.lstat()
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
+            raise ConfigError(f"could not establish safe parent mode for {parent}")
+
+
+def write_atomic(
+    path: Path,
+    content: str | bytes,
+    mode: int = 0o600,
+    *,
+    parent_mode: int | None = None,
+) -> None:
+    """Write a fixed file without following a symlinked final/parent path."""
+    parent = path.parent
+    prepare_parent(parent, parent_mode)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=".tessel-config.", dir=parent)
+    temporary = Path(temporary_name)
+    try:
+        data = content.encode("utf-8", "surrogateescape") if isinstance(content, str) else content
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), mode)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        directory_fd = os.open(parent, directory_flags)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def default_picture() -> str:
+    """Match the session client's ordinary Tessel wallpaper candidates."""
+    for list_path in (Path("/etc/tessel/default-wallpapers"), Path("/usr/share/tessel/default-wallpapers")):
+        if not regular_file(list_path):
+            continue
+        try:
+            lines = list_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as error:
+            raise ConfigError(f"cannot read wallpaper candidates: {error}") from error
+        for line in lines:
+            candidate = line.strip()
+            if not candidate or candidate.startswith("#") or not candidate.startswith("/"):
+                continue
+            path = Path(candidate)
+            if path.is_dir():
+                raise ConfigError("wallpaper directory defaults are not supported by the runtime generator")
+            if path.is_file():
+                return candidate
+    return DEFAULTS["picture"]
+
+
+def safe_defaults() -> dict:
+    try:
+        picture = default_picture()
+    except ConfigError as error:
+        print(f"Using color-only greeter background: {error}", file=sys.stderr)
+        picture = ""
+    return {**DEFAULTS, "picture": picture}
+
+
+def validate_appearance(value: dict) -> None:
+    """Mirror the pinned upstream Appearance::from_dict field validation."""
+    if not isinstance(value, dict):
+        raise ConfigError("Appearance settings must be an object")
+    for field, low, high in (
+        ("blur_strength", 0, 100),
+        ("transparency", 0, 100),
+        ("idle_seconds", 10, 3600),
+    ):
+        number = value.get(field)
+        if type(number) is not int or not low <= number <= high:
+            raise ConfigError(f"Invalid {field}")
+    placement = value.get("placement")
+    if not isinstance(placement, str) or placement not in {"fill", "fit", "stretch", "center"}:
+        raise ConfigError("Invalid wallpaper placement")
+    picture = value.get("picture")
+    if not isinstance(picture, str) or (picture and not picture.startswith("/")):
+        raise ConfigError("Wallpaper must be an absolute, system-readable path")
+    if type(value.get("clock_24h")) is not bool:
+        raise ConfigError("Invalid clock or session setting")
+    if not isinstance(value.get("default_session"), str):
+        raise ConfigError("Invalid clock or session setting")
+    color = value.get("background_color")
+    if not isinstance(color, str) or COLOR.fullmatch(color) is None:
+        raise ConfigError("Invalid background color")
+
+
+def defaulted_appearance(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ConfigError("Appearance settings must be an object")
+    current = safe_defaults()
+    for field in FIELDS:
+        if field in raw:
+            current[field] = raw[field]
+    validate_appearance(current)
+    return {field: current[field] for field in FIELDS}
+
+
+def runtime_appearance(raw: dict, allowed: set[str], *, source_valid: bool) -> tuple[dict, str]:
+    """Return complete valid greeter JSON without changing persisted state."""
+    if not source_valid:
+        return safe_defaults(), "safe-defaults"
+    try:
+        current = defaulted_appearance(raw)
+    except ConfigError:
+        return safe_defaults(), "safe-defaults"
+    saved = current["default_session"]
+    canonical = SESSION_ALIASES.get(saved, saved)
+    if canonical in allowed:
+        current["default_session"] = canonical
+        if "default_session" not in raw:
+            status = "defaulted-missing"
+        elif canonical == saved:
+            status = "valid"
+        else:
+            status = "canonicalized-alias"
+    else:
+        # Upstream accepts any string here but its dropdown uses exact IDs and
+        # falls back to index zero. Never reproduce that ambiguous selection.
+        current["default_session"] = "tessel"
+        status = "sanitized-session"
+    validate_appearance(current)
+    return current, status
+
+
+def stat_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        info.st_dev, info.st_ino, info.st_mode, info.st_size,
+        info.st_mtime_ns, info.st_ctime_ns,
+    )
+
+
+def file_identity(path: Path) -> tuple[int, int, int, int, int, int]:
+    return stat_identity(path.lstat())
+
+
+def open_recovery_source(
+    identity: tuple[int, int, int, int, int, int] | None,
+) -> tuple[int | None, bytes]:
+    """Open invalid state without following symlinks or truncating regular files."""
+    try:
+        info = APPEARANCE.lstat()
+    except FileNotFoundError as error:
+        if identity is not None:
+            raise ConfigError("appearance disappeared while it was being read for recovery") from error
+        return None, b"missing appearance file\n"
+    if stat_identity(info) != identity:
+        raise ConfigError("appearance changed while it was being read for recovery")
+    if stat.S_ISLNK(info.st_mode):
+        return None, f"symlink: {os.readlink(APPEARANCE)}\n".encode("utf-8", "surrogateescape")
+    if not stat.S_ISREG(info.st_mode):
+        return None, f"unsupported file mode: {oct(info.st_mode)}\n".encode()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(APPEARANCE, flags)
+    try:
+        if stat_identity(os.fstat(descriptor)) != identity:
+            raise ConfigError("appearance changed while it was being opened for recovery")
+    except Exception:
+        os.close(descriptor)
+        raise
+    return descriptor, b""
+
+
+def write_recovery_backup(data: bytes, *, source_descriptor: int | None = None) -> Path:
+    """Create a new root-only, byte-complete backup without overwriting evidence."""
+    parent = RECOVERY_BACKUP_DIR
+    prepare_parent(parent, 0o700)
+    descriptor, temporary_name = tempfile.mkstemp(prefix="appearance-", suffix=".json", dir=parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            if source_descriptor is None:
+                stream.write(data)
+            else:
+                while True:
+                    chunk = os.read(source_descriptor, 1024 * 1024)
+                    if not chunk:
+                        break
+                    stream.write(chunk)
+            os.fchmod(stream.fileno(), 0o600)
+            stream.flush()
+            os.fsync(stream.fileno())
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        directory_fd = os.open(parent, directory_flags)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary
+
+
+def recovery_object_bytes() -> bytes:
+    return (json.dumps(RECOVERY_APPEARANCE, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def recover_invalid_appearance() -> Path:
+    """Disable autologin, preserve invalid bytes, then install a sentinel.
+
+    The sentinel is complete and upstream-loadable, has an empty picture to
+    avoid wallpaper-default ambiguity, and contains a present unapproved
+    session string. It never enters the missing-key marker policy and gives
+    the normal helper an exact raw CAS object for a later canonical repair.
+    Regular files are streamed to the backup so evidence is not truncated.
+    """
+    try:
+        identity = file_identity(APPEARANCE)
+    except FileNotFoundError:
+        identity = None
+    source_descriptor, data = open_recovery_source(identity)
+
+    def recheck_identity() -> None:
+        if identity is None:
+            if os.path.lexists(APPEARANCE):
+                raise ConfigError("appearance appeared during recovery; refusing to overwrite it")
+        elif file_identity(APPEARANCE) != identity:
+            raise ConfigError("appearance changed during recovery; refusing to overwrite it")
+
+    try:
+        recheck_identity()
+        # Durable marker first: every later failure remains greeter-only.
+        write_atomic(DISABLE_AUTOLOGIN, "reason=invalid-appearance\n", 0o644, parent_mode=0o755)
+        backup = write_recovery_backup(data, source_descriptor=source_descriptor)
+        if source_descriptor is not None and stat_identity(os.fstat(source_descriptor)) != identity:
+            raise ConfigError("appearance changed while it was being backed up; refusing to overwrite it")
+        recheck_identity()
+        write_atomic(APPEARANCE, recovery_object_bytes(), 0o644)
+        return backup
+    finally:
+        if source_descriptor is not None:
+            os.close(source_descriptor)
+
+
+def invalidate_runtime() -> None:
+    """Replace stale runtime state with a valid greeter-only fallback.
+
+    Greeter-only TOML is written first so a later appearance-write failure
+    cannot leave stale autologin configuration behind. Successful regeneration
+    still writes its final TOML last, after the complete runtime appearance.
+    """
+    write_atomic(OUTPUT, render_config(None, None), 0o600, parent_mode=0o755)
+    write_atomic(
+        RUNTIME_APPEARANCE,
+        json.dumps(safe_defaults(), ensure_ascii=False, indent=2) + "\n",
+        0o644,
+        parent_mode=0o755,
+    )
+
+
+def generate() -> dict[str, str | bool]:
+    invalidate_runtime()
+    info = validated_metadata(read_json(IMAGE_INFO))
+    image = info["image-name"]
+    mode = info["tessel-session-mode"]
+    allowed = allowed_sessions(image, mode)
+
+    appearance_valid = True
+    recovery_reason = ""
+    try:
+        appearance = read_json(APPEARANCE, optional=True)
+    except ConfigError as error:
+        appearance = {}
+        appearance_valid = False
+        recovery_reason = str(error)
+    if appearance_valid:
+        try:
+            defaulted_appearance(appearance)
+        except ConfigError as error:
+            appearance_valid = False
+            recovery_reason = str(error)
+
+    recovery = "not-needed"
+    recovery_error = ""
+    recovery_backup = ""
+    if not appearance_valid:
+        print(f"Recovering unloadable Tessel appearance: {recovery_reason}", file=sys.stderr)
+        try:
+            backup_path = recover_invalid_appearance()
+        except (ConfigError, OSError) as error:
+            # Even if persistent recovery fails, a valid runtime greeter and
+            # greeter-only policy remain available. Do not attempt autologin.
+            recovery = "failed"
+            recovery_error = str(error)
+            appearance = {}
+            appearance_valid = False
+            print(f"Persistent appearance recovery failed: {error}", file=sys.stderr)
+        else:
+            recovery = "recovered"
+            recovery_backup = str(backup_path)
+            appearance = dict(RECOVERY_APPEARANCE)
+            appearance_valid = True
+
+    runtime, appearance_status = runtime_appearance(
+        appearance, allowed, source_valid=appearance_valid,
+    )
+    if recovery == "recovered":
+        appearance_status = "recovered-sentinel"
+    session = saved_session(appearance, allowed, image) if appearance_valid else None
+    username = login_username() if session is not None else None
+    if session is not None and username is None:
+        session = None
+    text = render_config(session, username)
+    write_atomic(
+        RUNTIME_APPEARANCE,
+        json.dumps(runtime, ensure_ascii=False, indent=2) + "\n",
+        0o644,
+        parent_mode=0o755,
+    )
+    write_atomic(OUTPUT, text, 0o600, parent_mode=0o755)
+    result: dict[str, str | bool] = {
+        "status": "generated",
+        "image": image,
+        "initial_session": session or "greeter-only",
+        "autologin": session is not None,
+        "output": str(OUTPUT),
+        "runtime_appearance": str(RUNTIME_APPEARANCE),
+        "appearance_status": appearance_status,
+        "recovery": recovery,
+    }
+    if recovery_error:
+        result["recovery_error"] = recovery_error
+    if recovery_backup:
+        result["recovery_backup"] = recovery_backup
+    return result
+
+
+def main() -> int:
+    try:
+        result = generate()
+    except (ConfigError, OSError, ValueError, RecursionError) as error:
+        print(f"Bazzite-Tessel greetd configuration failed: {error}", file=sys.stderr)
+        try:
+            invalidate_runtime()
+        except (ConfigError, OSError, ValueError, RecursionError) as fallback_error:
+            print(f"Cannot write the safe greeter fallback: {fallback_error}", file=sys.stderr)
+            return 1
+        result = {
+            "status": "degraded",
+            "initial_session": "greeter-only",
+            "autologin": False,
+            "output": str(OUTPUT),
+            "runtime_appearance": str(RUNTIME_APPEARANCE),
+            "appearance_status": "safe-defaults",
+            "recovery": "failed",
+            "recovery_error": str(error),
+        }
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

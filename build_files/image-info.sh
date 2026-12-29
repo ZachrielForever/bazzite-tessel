@@ -13,7 +13,11 @@ IMAGE_ID="bazzite-tessel"
 IMAGE_LIKE="fedora"
 
 IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-IMAGE_REF="containers-storage:localhost/${IMAGE_NAME}:local-proof"
+: "${IMAGE_REF:?build.py must supply the exact containers-storage reference}"
+: "${IMAGE_TAG:?build.py must supply the exact localhost tag}"
+: "${IMAGE_VENDOR:?build.py must supply the reviewed vendor}"
+: "${VERSION_TAG:?build.py must supply the reviewed version}"
+: "${VERSION_PRETTY:?build.py must supply the reviewed version description}"
 IMAGE_BRANCH_NORMALIZED="${IMAGE_BRANCH}"
 
 FEDORA_VERSION=$(rpm -E %fedora)
@@ -24,7 +28,7 @@ cat > "${IMAGE_INFO}" <<EOF
   "image-name": "${IMAGE_NAME}",
   "image-vendor": "${IMAGE_VENDOR}",
   "image-ref": "${IMAGE_REF}",
-  "image-tag": "local-proof",
+  "image-tag": "${IMAGE_TAG}",
   "image-branch": "${IMAGE_BRANCH_NORMALIZED}",
   "base-image-name": "${BASE_IMAGE_NAME}",
   "build-deck": "${BUILD_DECK}",

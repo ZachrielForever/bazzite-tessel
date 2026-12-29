@@ -70,6 +70,8 @@ FROM base-image AS bazzite
 ARG IMAGE_NAME="${IMAGE_NAME:-bazzite-tessel-mesa}"
 ARG IMAGE_VENDOR="${IMAGE_VENDOR:-ZachrielForever}"
 ARG IMAGE_BRANCH="${IMAGE_BRANCH:-local}"
+ARG IMAGE_REF=""
+ARG IMAGE_TAG=""
 ARG BASE_IMAGE_NAME="${BASE_IMAGE_NAME:-kinoite}"
 ARG FEDORA_VERSION="${FEDORA_VERSION:-45}"
 ARG ARCH
@@ -119,7 +121,8 @@ RUN --mount=type=cache,dst=/var/cache \
     /ctx/image-info.sh \
     && /ctx/build-initramfs.sh \
     && /ctx/finalize.sh \
-    && /ctx/cleanup.sh
+    && /ctx/cleanup.sh \
+    && /ctx/bazzite-tessel/06-post-cleanup.sh
 
 RUN --mount=type=tmpfs,target=/run \
     --network=none \

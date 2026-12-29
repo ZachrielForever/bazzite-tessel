@@ -1,9 +1,26 @@
 #!/bin/bash
 
-source /usr/lib/ujust/ujust.sh
-
 IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-DEFAULT_IMAGE=$(jq -r '."image-name"' < $IMAGE_INFO)
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+    echo "Valid, complete Tessel image metadata is required; refusing rollback/rebase helpers" >&2
+    exit 1
+fi
+IFS=$'\t' read -r \
+    DEFAULT_IMAGE BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+    TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+    FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+      METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *) exit 1 ;; esac
+if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+    case "$DEFAULT_IMAGE" in bazzite-tessel-mesa|bazzite-tessel-nvidia-open) ;; *)
+        echo "Unsupported image for Tessel rollback helper: $DEFAULT_IMAGE" >&2
+        exit 1
+        ;;
+    esac
+fi
+
+source /usr/lib/ujust/ujust.sh
 DEFAULT_BRANCH=stable
 
 # Cache skopeo output if possible (only if bkt already exists)
@@ -62,7 +79,9 @@ press_any_key() {
 choose() { Choose "$@"; }
 
 current_de() {
-  if [[ "$XDG_CURRENT_DESKTOP" == *"GNOME"* ]] || [[ "$DESKTOP_SESSION" == *"gnome"* ]] || command -v gnome-shell >/dev/null 2>&1; then
+  if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+    echo "tessel"
+  elif [[ "$XDG_CURRENT_DESKTOP" == *"GNOME"* ]] || [[ "$DESKTOP_SESSION" == *"gnome"* ]] || command -v gnome-shell >/dev/null 2>&1; then
     echo "gnome"
   elif [[ "$XDG_CURRENT_DESKTOP" == *"KDE"* ]] || [[ "$DESKTOP_SESSION" == *"plasma"* ]] || command -v plasmashell >/dev/null 2>&1; then
     echo "kde"
@@ -72,7 +91,11 @@ current_de() {
 }
 
 target_de() {
-  [[ "$1" == *"gnome"* ]] && echo "GNOME" || echo "KDE/Plasma"
+  if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+    echo "Tessel"
+  else
+    [[ "$1" == *"gnome"* ]] && echo "GNOME" || echo "KDE/Plasma"
+  fi
 }
 
 signing_scheme() {
@@ -149,6 +172,16 @@ rebase_to() {
     *:*) img_name=$(echo "$target" | cut -d':' -f1) ;;
     *) img_name="$DEFAULT_IMAGE" ;;
   esac
+
+  if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+    case "$img_name" in
+      bazzite-tessel-mesa|bazzite-tessel-nvidia-open) ;;
+      *)
+        echo "Tessel-only images may only rebase to bazzite-tessel-mesa or bazzite-tessel-nvidia-open; refusing $img_name" >&2
+        return 1
+        ;;
+    esac
+  fi
   
   warn_if_de_mismatch "$img_name" || return 1
   

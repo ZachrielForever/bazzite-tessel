@@ -6,9 +6,16 @@ SDDM_CONF_DIR=${SDDM_CONF_DIR:-/etc/sddm.conf.d}
 SDDM_MAIN_CONF=${SDDM_MAIN_CONF:-/etc/sddm.conf}
 SESSION_DIR=${SESSION_DIR:-/usr/share/wayland-sessions}
 DESKTOP_AUTOLOGIN=${DESKTOP_AUTOLOGIN:-/etc/bazzite/desktop_autologin}
-IMAGE_NAME=$(jq -er '."image-name"' < "$IMAGE_INFO")
-BUILD_DECK=$(jq -er '."build-deck"' < "$IMAGE_INFO")
-DESKTOP_SESSION=$(jq -er '."desktop-session"' < "$IMAGE_INFO")
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+    echo "Valid, complete Tessel image metadata is required; refusing autologin setup" >&2
+    exit 1
+fi
+IFS=$'\t' read -r \
+    IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+    TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+    FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+      METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
 
 [[ "$IMAGE_NAME" == "bazzite-tessel-mesa" && "$BUILD_DECK" == "TRUE" ]] || {
     echo "bazzite-autologin is only valid for bazzite-tessel-mesa" >&2

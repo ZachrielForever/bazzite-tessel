@@ -2,10 +2,27 @@
 set -Eeuo pipefail
 
 IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-IMAGE_NAME=$(jq -er '."image-name"' < "$IMAGE_INFO")
-BUILD_DECK=$(jq -er '."build-deck"' < "$IMAGE_INFO")
-IMAGE_BRANCH=$(jq -er '."image-branch"' < "$IMAGE_INFO")
-FEDORA_VERSION=$(jq -er '."fedora-version"' < "$IMAGE_INFO")
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+# Use the exact same typed, single-document, variant-aware parser as user
+# setup.  In particular, a boolean build-deck or contradictory variant tuple
+# must fail before any hardware branch or system mutation.
+if ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+  echo "Valid, complete Tessel image metadata is required; refusing hardware setup" >&2
+  exit 1
+fi
+IFS=$'\t' read -r \
+  IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+  TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+  FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+    METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *) exit 1 ;; esac
+if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+  case "$IMAGE_NAME" in bazzite-tessel-mesa|bazzite-tessel-nvidia-open) ;; *)
+    echo "Unsupported image for Tessel hardware setup: $IMAGE_NAME" >&2
+    exit 1
+    ;;
+  esac
+fi
 
 # SCRIPT VERSION
 HWS_VER=95
@@ -22,7 +39,7 @@ KNOWN_FEDORA_VERSION=$(cat "$KNOWN_FEDORA_VERSION_FILE" 2>/dev/null || true)
 
 # Remove Deck autologin overrides only when metadata says Deck is disabled.
 # Tessel-owned NVIDIA config uses a distinct path and is preserved here.
-if [[ "$BUILD_DECK" != "TRUE" ]]; then
+if [[ "$TESSEL_PROOF_MODE" != "no-fallback-static" && "$BUILD_DECK" != "TRUE" ]]; then
   rm -f /etc/sddm.conf.d/steamos.conf \
         /etc/sddm.conf.d/zz-steamos-autologin.conf \
         /etc/sddm.conf.d/zzt-steamos-temp-login.conf \

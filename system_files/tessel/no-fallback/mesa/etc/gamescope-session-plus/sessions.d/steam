@@ -1,0 +1,7 @@
+# Bazzite-Tessel staged recovery override, sourced after the RPM's steam file.
+# Save Desktop Mode as the next login default; the caller then exits the broken
+# Gamescope session and greetd can present the normal greeter.
+short_session_recover() {
+    echo "Gamescope recovery: saving Tessel Desktop Mode as the next login default" >&2
+    /usr/libexec/bazzite-tessel-session-choice set tessel
+}

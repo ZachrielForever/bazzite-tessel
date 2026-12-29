@@ -530,7 +530,7 @@ class SteamBootstrapTests(unittest.TestCase):
 
 class PayloadContractTests(unittest.TestCase):
     def test_payload_directories_match_their_allowlists(self):
-        for name in ("mesa", "nvidia-open"):
+        for name in ("mesa", "nvidia-open", "no-fallback/shared", "no-fallback/mesa", "no-fallback/nvidia-open"):
             with self.subTest(payload=name):
                 source = ROOT / "system_files/tessel" / name
                 manifest = TESSEL_STAGE / "manifests" / name / "payloads.txt"
@@ -613,9 +613,13 @@ class PayloadContractTests(unittest.TestCase):
         for field in (
             "build-deck", "build-nvidia", "build-tessel", "tessel-session-mode",
             "tessel-proof-mode", "tessel-commit", "desktop-session", "desktop-environment",
+            "image-vendor", "version", "version-pretty", "image-ref", "image-tag",
         ):
             self.assertIn(f'"{field}"', image_info)
-        self.assertIn("containers-storage:localhost/", image_info)
+        self.assertIn(': "${IMAGE_REF:?', image_info)
+        self.assertIn(': "${IMAGE_TAG:?', image_info)
+        self.assertIn('"image-ref": "${IMAGE_REF}"', image_info)
+        self.assertIn('"image-tag": "${IMAGE_TAG}"', image_info)
         self.assertNotIn("ostree-image-signed", image_info)
 
         autologin = (ROOT / "system_files/deck/shared/usr/libexec/bazzite-autologin").read_text()
@@ -718,6 +722,37 @@ class RuntimeSetupTests(unittest.TestCase):
 
 
 class AutologinTests(unittest.TestCase):
+    def metadata(self, image_name: str) -> dict:
+        nvidia = image_name == "bazzite-tessel-nvidia-open"
+        return {
+            "image-name": image_name,
+            "base-image-name": "kinoite",
+            "image-branch": "local",
+            "build-deck": "FALSE" if nvidia else "TRUE",
+            "build-nvidia": "TRUE" if nvidia else "FALSE",
+            "build-tessel": "TRUE",
+            "tessel-session-mode": "desktop" if nvidia else "deck",
+            "tessel-proof-mode": "bring-up",
+            "desktop-environment": "tessel",
+            "desktop-session": "tessel.desktop",
+            "fedora-version": "45",
+            "image-ref": f"containers-storage:localhost/{image_name}:local-proof",
+            "image-tag": "local-proof",
+            "tessel-commit": COMMIT,
+            "image-vendor": "ZachrielForever",
+            "version": "45.local",
+            "version-pretty": "Local proof (local)",
+        }
+
+    def executable(self, root: Path, script: Path) -> Path:
+        executable = root / "autologin-under-test"
+        filter_path = ROOT / "system_files/desktop/shared/usr/share/ublue-os/tessel/image-metadata.jq"
+        executable.write_text(script.read_text().replace(
+            "/usr/share/ublue-os/tessel/image-metadata.jq", str(filter_path),
+        ))
+        executable.chmod(0o755)
+        return executable
+
     def environment(self, root, metadata):
         sessions = root / "sessions"
         sessions.mkdir()
@@ -754,11 +789,8 @@ class AutologinTests(unittest.TestCase):
         script = ROOT / "system_files/deck/shared/usr/libexec/bazzite-autologin"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            environment, conf = self.environment(root, {
-                "image-name": "bazzite-tessel-mesa",
-                "build-deck": "TRUE",
-                "desktop-session": "tessel.desktop",
-            })
+            environment, conf = self.environment(root, self.metadata("bazzite-tessel-mesa"))
+            script = self.executable(root, script)
             (conf / "zzt-steamos-temp-login.conf").write_text("stale")
             (conf / "zz-tessel-autologin.conf").write_text("opposite variant")
             holo = conf / "zz-holo-autologin.conf"
@@ -785,12 +817,8 @@ class AutologinTests(unittest.TestCase):
         script = ROOT / "system_files/tessel/nvidia-open/usr/libexec/bazzite-tessel-autologin"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            environment, conf = self.environment(root, {
-                "image-name": "bazzite-tessel-nvidia-open",
-                "build-deck": "FALSE",
-                "tessel-session-mode": "desktop",
-                "desktop-session": "tessel.desktop",
-            })
+            environment, conf = self.environment(root, self.metadata("bazzite-tessel-nvidia-open"))
+            script = self.executable(root, script)
             for name in ("zz-bazzite-autologin.conf", "zz-holo-autologin.conf", "zzt-steamos-temp-login.conf"):
                 (conf / name).write_text("stale")
             result = subprocess.run([script], env=environment, capture_output=True, text=True, check=False)

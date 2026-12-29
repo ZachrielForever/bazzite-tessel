@@ -53,6 +53,27 @@ setup-sunshine ACTION="":
       fi
     }
     virtual-monitor() {
+      local IMAGE_INFO="/usr/share/ublue-os/image-info.json"
+      local METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+      local METADATA
+      local IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL
+      local TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION
+      local FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT
+      local METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY
+      if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+        echo "Valid, complete Tessel image metadata is required; refusing KWin virtual-monitor setup" >&2
+        return 1
+      fi
+      IFS=$'\t' read -r \
+        IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+        TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+        FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+          METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+      case "$TESSEL_PROOF_MODE" in bring-up|no-fallback-static) ;; *) return 1 ;; esac
+      if [[ "$TESSEL_PROOF_MODE" == "no-fallback-static" ]]; then
+        echo "KWin virtual monitors are unavailable on bazzite-tessel; use Tessel display settings and Sunshine portal capture." >&2
+        return 64
+      fi
       local FLATPAK_VMON_APP='{
         "auto-detach": true,
         "cmd": "",
@@ -99,9 +120,6 @@ setup-sunshine ACTION="":
         echo "No app config found! Is Sunshine installed?"
         exit 1
       fi
-      local IMAGE_INFO="/usr/share/ublue-os/image-info.json"
-      local BASE_IMAGE_NAME=$(jq -r '."base-image-name"' < $IMAGE_INFO)
-      local IMAGE_NAME=$(jq -r '."image-name"' < $IMAGE_INFO)
       if [[ "$BASE_IMAGE_NAME" != "kinoite" ]]; then
         echo "Virtual monitors are only supported in KDE's KWin compositor! After applying the Error 503 Fix please reboot your system."
         echo "See ${bold}https://docs.bazzite.gg/Advanced/custom_resolution/${normal} for more information."

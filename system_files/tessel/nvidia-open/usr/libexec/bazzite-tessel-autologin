@@ -5,10 +5,16 @@ IMAGE_INFO=${IMAGE_INFO:-/usr/share/ublue-os/image-info.json}
 SDDM_CONF_DIR=${SDDM_CONF_DIR:-/etc/sddm.conf.d}
 SDDM_MAIN_CONF=${SDDM_MAIN_CONF:-/etc/sddm.conf}
 SESSION_DIR=${SESSION_DIR:-/usr/share/wayland-sessions}
-IMAGE_NAME=$(jq -er '."image-name"' < "$IMAGE_INFO")
-BUILD_DECK=$(jq -er '."build-deck"' < "$IMAGE_INFO")
-SESSION_MODE=$(jq -er '."tessel-session-mode"' < "$IMAGE_INFO")
-DESKTOP_SESSION=$(jq -er '."desktop-session"' < "$IMAGE_INFO")
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+    echo "Valid, complete Tessel image metadata is required; refusing autologin setup" >&2
+    exit 1
+fi
+IFS=$'\t' read -r \
+    IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+    SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+    FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+      METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
 
 [[ "$IMAGE_NAME" == "bazzite-tessel-nvidia-open" ]] || {
     echo "Unexpected image for Tessel desktop autologin: $IMAGE_NAME" >&2

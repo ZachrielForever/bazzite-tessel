@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# KWin's krfb/kscreen virtual-monitor backend is intentionally unavailable in
+# the Tessel-only image.  Ordinary Sunshine/portal capture is separate.
+set -Eeuo pipefail
+echo 'KWin virtual monitors are unsupported on bazzite-tessel; use Tessel display settings and Sunshine portal capture.' >&2
+exit 64

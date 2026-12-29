@@ -355,6 +355,21 @@ def get_variant(image: str) -> Variant:
     return variant
 
 
+def validate_proof_mode(variant: Variant, proof_mode: str) -> None:
+    """Allow the new static proof only as an explicit Mesa Deck opt-in."""
+    if proof_mode == "bring-up":
+        return
+    if (
+        proof_mode == "no-fallback-static"
+        and variant.image == "bazzite-tessel-mesa"
+        and variant.tessel_session_mode == "deck"
+        and variant.nvidia_base == "bazzite-deck"
+        and not variant.install_nvidia
+    ):
+        return
+    raise ValueError(f"{variant.image}: proof mode {proof_mode!r} is not approved for this variant")
+
+
 def validate_variant(variant: Variant) -> None:
     """Fail closed on combinations outside the two reviewed local-proof contracts."""
     if not variant.build_tessel:
@@ -391,8 +406,11 @@ def build_args(
     sha_head_short: str = "",
     version_tag: str = "",
     version_pretty: str = "",
+    proof_mode: str | None = None,
 ) -> dict[str, str]:
     """The --build-arg set passed to `podman/buildah build`."""
+    selected_proof_mode = proof_mode or variant.tessel_proof_mode
+    validate_proof_mode(variant, selected_proof_mode)
     return {
         "BASE_IMAGE_NAME": variant.base_image_name,
         "FEDORA_VERSION": str(variant.fedora_version),
@@ -416,7 +434,7 @@ def build_args(
         "BUILD_NVIDIA": str(variant.install_nvidia).upper(),
         "BUILD_TESSEL": str(variant.build_tessel).upper(),
         "TESSEL_SESSION_MODE": variant.tessel_session_mode,
-        "TESSEL_PROOF_MODE": variant.tessel_proof_mode,
+        "TESSEL_PROOF_MODE": selected_proof_mode,
     }
 
 
@@ -456,6 +474,7 @@ def validate_resolved_metadata(
         if labels[key] != value:
             raise ValueError(f"resolved label {key} does not match the reviewed value")
 
+    validate_proof_mode(variant, args_dict["TESSEL_PROOF_MODE"])
     revision = labels["org.opencontainers.image.revision"]
     if re.fullmatch(r"(?:[0-9a-f]{40}|local)", revision) is None:
         raise ValueError("resolved revision must be a full lowercase commit SHA or local")
@@ -622,6 +641,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_resolve(args: argparse.Namespace) -> int:
     """Resolve one variant to local-proof build args and labels, without registry access."""
     variant = get_variant(args.image)
+    proof_mode = args.proof_mode or variant.tessel_proof_mode
+    validate_proof_mode(variant, proof_mode)
     sha = args.sha or "local"
     if re.fullmatch(r"(?:[0-9a-f]{40}|local)", sha) is None:
         raise ValueError("--sha must be a full lowercase commit SHA or local")
@@ -635,6 +656,10 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if re.fullmatch(rf"{variant.fedora_version}\.[A-Za-z0-9._-]+", version) is None:
         raise ValueError(f"version {version} does not match Fedora {variant.fedora_version}")
     version_pretty = f"Local proof ({sha_short})"
+    tag = canonical_local_tag(args.tag or f"localhost/{variant.image}:local-proof", "tag")
+    repository, image_tag = tag.rsplit(":", 1)
+    if repository != f"localhost/{variant.image}":
+        raise ValueError("local-proof tag repository must match the image variant")
     args_out = build_args(
         variant,
         image_vendor=args.image_vendor,
@@ -642,6 +667,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         sha_head_short=sha_short,
         version_tag=version,
         version_pretty=version_pretty,
+        proof_mode=proof_mode,
     )
     labels = labels_for(
         variant,
@@ -658,14 +684,16 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         "install_nvidia": variant.install_nvidia,
         "build_tessel": variant.build_tessel,
         "tessel_session_mode": variant.tessel_session_mode,
-        "tessel_proof_mode": variant.tessel_proof_mode,
+        "tessel_proof_mode": proof_mode,
         "akmods_tag": variant.akmods_tag,
         "akmods_nvidia_tag": variant.akmods_nvidia_tag,
         "akmods_image": variant.akmods_image,
         "akmods_extra_image": variant.akmods_extra_image,
         "akmods_nvidia_image": variant.akmods_nvidia_image,
         "brew_image": BREW_IMAGE,
-        "local_image": f"localhost/{variant.image}:local-proof",
+        "local_image": tag,
+        "image_ref": f"containers-storage:{tag}",
+        "image_tag": image_tag,
         "build_args": args_out,
         "version": version,
         "labels": labels,
@@ -721,7 +749,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         args_dict = data.get("build_args")
         if not isinstance(args_dict, dict):
             raise ValueError("resolved JSON build_args must be an object")
-        expected_args = build_args(variant)
+        proof_mode = data.get("tessel_proof_mode", variant.tessel_proof_mode)
+        if not isinstance(proof_mode, str):
+            raise ValueError("resolved JSON proof mode must be a string")
+        if args.proof_mode is not None and args.proof_mode != proof_mode:
+            raise ValueError("--proof-mode conflicts with the resolved JSON proof mode")
+        expected_args = build_args(variant, proof_mode=proof_mode)
         metadata_args = {"IMAGE_VENDOR", "IMAGE_BRANCH", "SHA_HEAD_SHORT", "VERSION_TAG", "VERSION_PRETTY"}
         if set(args_dict) != set(expected_args):
             raise ValueError("resolved build args do not match the reviewed variant schema")
@@ -734,12 +767,14 @@ def cmd_build(args: argparse.Namespace) -> int:
         validate_resolved_metadata(variant, data, args_dict, labels)
     else:
         version = f"{variant.fedora_version}.local"
+        proof_mode = args.proof_mode or variant.tessel_proof_mode
         args_dict = build_args(
             variant,
             image_branch="local",
             sha_head_short="local",
             version_tag=version,
-            version_pretty="Local proof",
+            version_pretty="Local proof (local)",
+            proof_mode=proof_mode,
         )
         labels = labels_for(variant, version=version, sha="local", kernel_evr=variant.kernel_version)
 
@@ -756,14 +791,24 @@ def cmd_build(args: argparse.Namespace) -> int:
         if not (rpms / "SHA256SUMS").is_file():
             raise ValueError(f"Tessel RPM checksum manifest is missing: {rpms / 'SHA256SUMS'}")
 
-    tag = args.tag or f"localhost/{args.image}:raw"
-    if not tag.startswith("localhost/"):
-        raise ValueError("local-proof builds may only use localhost/ tags")
+    tag = canonical_local_tag(args.tag or f"localhost/{args.image}:raw", "tag")
+    repository, image_tag = tag.rsplit(":", 1)
+    if repository != f"localhost/{args.image}":
+        raise ValueError("local-proof tag repository must match the image variant")
+    image_ref = f"containers-storage:{tag}"
+    if args.resolved_json and (
+        data.get("local_image") != tag
+        or data.get("image_ref") != image_ref
+        or data.get("image_tag") != image_tag
+    ):
+        raise ValueError("resolved JSON local image reference/tag does not match --tag")
     verify_firmware()
     cmd = [args.container_mgr, "build", "-f", "Containerfile"]
     for key, value in args_dict.items():
         cmd.append(f"--build-arg={key}={value}")
     cmd.append(f"--build-arg=TESSEL_COMMIT={commit}")
+    cmd.append(f"--build-arg=IMAGE_REF={image_ref}")
+    cmd.append(f"--build-arg=IMAGE_TAG={image_tag}")
     cmd.append(f"--build-context=tessel-rpms={rpms}")
     for key, value in labels.items():
         cmd.append(f"--label={key}={value}")
@@ -1137,16 +1182,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resolve = sub.add_parser("resolve", help="print local-proof build args and labels as JSON")
     p_resolve.add_argument("--image", default=DEFAULT_IMAGE, choices=sorted(IMAGES))
+    p_resolve.add_argument("--proof-mode", choices=("bring-up", "no-fallback-static"), default=None)
     p_resolve.add_argument("--image-branch", default="local")
     p_resolve.add_argument("--sha", default=os.environ.get("GITHUB_SHA", "local"))
     p_resolve.add_argument("--image-vendor", default=IMAGE_VENDOR_DEFAULT)
     p_resolve.add_argument("--kernel-evr", default=None, help="ostree.linux label value (default: the kernel_version from IMAGES)")
     p_resolve.add_argument("--version", default=None, help="local label version (default: <fedora>.local)")
+    p_resolve.add_argument("--tag", default=None, help="exact localhost image tag to bind into the resolved metadata")
     p_resolve.set_defaults(func=cmd_resolve)
 
     # Shared because cmd_shell falls back to cmd_build.
     build_opts = argparse.ArgumentParser(add_help=False)
     build_opts.add_argument("--image", default=DEFAULT_IMAGE, choices=sorted(IMAGES))
+    build_opts.add_argument("--proof-mode", choices=("bring-up", "no-fallback-static"), default=None)
     build_opts.add_argument("--container-mgr", default=None)
     build_opts.add_argument("--resolved-json", default=None, help="reuse build args from `resolve`'s output (CI)")
     build_opts.add_argument("--tag", default=None)
