@@ -1,12 +1,16 @@
-name: Build Bazzite Tessel (experimental)
+name: Verify and build Bazzite Tessel (local proof)
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
+      - '.containerignore'
       - 'Containerfile'
       - 'scripts/**'
       - 'system_files/**'
+      - 'tests/**'
       - 'keys/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -36,76 +40,62 @@ on:
         required: false
         type: string
 
-# Build on integration-code changes and manual dispatch only. No scheduled upstream updates.
+# Verify every pull request targeting main. Main pushes matching build paths and
+# manual dispatches build local-proof images on ephemeral runners. Phase 0 deliberately
+# has no registry push, image signing, or moving-tag promotion.
 permissions:
   contents: read
 concurrency:
-  group: bazzite-tessel-build
-  # A newer integration push supersedes an obsolete build; manual runs queue.
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  # Keep PR verification independent from long builds and isolate each ref/event.
+  group: bazzite-tessel-${{ github.event_name }}-${{ github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   FEDORA_VERSION: "45"
 
 jobs:
-  base:
-    name: Check base (${{ matrix.desktop }})
-    strategy:
-      fail-fast: false
-      matrix:
-        desktop: ${{ fromJSON((inputs.base_desktop == 'both' || github.event_name == 'push') && '["kde","gnome"]' || format('["{0}"]', inputs.base_desktop)) }}
+  verify:
+    name: Verify fixtures and workflow guards
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      BASE_DESKTOP: ${{ matrix.desktop }}
-      BASE_TAG: ${{ inputs.base_tag || 'stable' }}
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Install registry inspection tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y skopeo jq
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          cosign-release: 'v3.1.3'
-      - name: Resolve and verify upstream Bazzite image
+      - name: Check shell syntax
         run: |
           set -euo pipefail
-          [[ "$BASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
-          case "$BASE_DESKTOP" in
-            kde) base_repo=ghcr.io/ublue-os/bazzite-deck ;;
-            gnome) base_repo=ghcr.io/ublue-os/bazzite-deck-gnome ;;
-            *) exit 1 ;;
-          esac
-          base="$base_repo:$BASE_TAG"
-          base_digest=$(skopeo inspect --format '{{.Digest}}' "docker://$base")
-          [[ "$base_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          base_pinned="$base_repo@$base_digest"
-          # Bazzite signs with --new-bundle-format=false; newer OCI
-          # attestations are separate and use a certificate, not this key.
-          cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$base_pinned"
-          skopeo inspect "docker://$base_pinned" | jq -e '.Labels["containers.bootc"] == "1"'
-          mkdir -p base-metadata
-          printf '%s\n' "$base_pinned" > base-metadata/base-image.txt
-          printf 'Verified base: `%s`\n' "$base_pinned" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bazzite-base-${{ matrix.desktop }}
-          path: base-metadata/
-          if-no-files-found: error
-          retention-days: 7
+          bash -n scripts/build-rpms.sh
+          bash -n scripts/install-tessel.sh
+          bash -n system_files/usr/libexec/bazzite-tessel-return-to-gamemode
+      - name: Validate workflow YAML
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+          python3 - <<'PY'
+          import yaml
+
+          with open(".github/workflows/build.yml", encoding="utf-8") as stream:
+              workflow = yaml.safe_load(stream)
+          if not isinstance(workflow, dict) or not isinstance(workflow.get("jobs"), dict):
+              raise SystemExit("Workflow did not parse to a mapping with jobs")
+          PY
+      - name: Run repository tests
+        run: python3 -m unittest discover -s tests -v
 
   rpms:
+    needs: verify
+    if: github.event_name != 'pull_request'
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Select verified previous RPM build (optional)
@@ -149,7 +139,7 @@ jobs:
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
       - name: Download previously compiled RPMs
         if: steps.reuse.outputs.run_id != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tessel-f45-rpms
           path: output/flat
@@ -157,7 +147,7 @@ jobs:
           run-id: ${{ steps.reuse.outputs.run_id }}
       - name: Download prior Tessel source commit
         if: steps.reuse.outputs.run_id != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tessel-source-commit
           path: output
@@ -210,7 +200,7 @@ jobs:
           if [[ -d output ]]; then sudo chown -R "$(id -u):$(id -g)" output; fi
       - name: Upload RPM build logs
         if: always() && steps.reuse.outputs.run_id == ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tessel-rpm-logs
           path: |
@@ -220,7 +210,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Upload Fedora 45 binary RPMs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tessel-f45-rpms
           path: output/flat/
@@ -228,7 +218,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Upload upstream commit
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tessel-source-commit
           path: output/tessel-commit.txt
@@ -236,35 +226,31 @@ jobs:
           retention-days: 7
 
   image:
-    needs: [rpms, base]
-    name: Image (${{ matrix.desktop }})
+    needs: [verify, rpms]
+    if: github.event_name != 'pull_request'
+    name: Image local proof (${{ matrix.desktop }})
     strategy:
       fail-fast: false
       matrix:
         desktop: ${{ fromJSON((inputs.base_desktop == 'both' || github.event_name == 'push') && '["kde","gnome"]' || format('["{0}"]', inputs.base_desktop)) }}
     env:
       BASE_DESKTOP: ${{ matrix.desktop }}
+      BASE_TAG: ${{ inputs.base_tag || 'stable' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
-      packages: write
-      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tessel-f45-rpms
           path: rpms
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tessel-source-commit
-          path: metadata
-      - uses: actions/download-artifact@v4
-        with:
-          name: bazzite-base-${{ matrix.desktop }}
           path: metadata
       - name: Make room on disposable runner
         run: |
@@ -278,23 +264,29 @@ jobs:
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: 'v3.1.3'
-      - name: Authenticate GHCR before building
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
+      - name: Resolve and verify this desktop's Bazzite base
         run: |
           set -euo pipefail
-          umask 077
-          mkdir -p "$DOCKER_CONFIG"
-          # Skopeo authenticates without opening Podman's local image storage.
-          # Use a fresh, Docker-compatible auths file shared by all registry tools.
-          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$DOCKER_CONFIG/config.json" \
-            -u "$GITHUB_ACTOR" --password-stdin ghcr.io
-          jq -e '.auths["ghcr.io"].auth | type == "string" and length > 0' \
-            "$DOCKER_CONFIG/config.json" >/dev/null
+          [[ "$BASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
+          case "$BASE_DESKTOP" in
+            kde) base_repo=ghcr.io/ublue-os/bazzite-deck ;;
+            gnome) base_repo=ghcr.io/ublue-os/bazzite-deck-gnome ;;
+            *) exit 1 ;;
+          esac
+          base="$base_repo:$BASE_TAG"
+          base_digest=$(skopeo inspect --format '{{.Digest}}' "docker://$base")
+          [[ "$base_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          base_pinned="$base_repo@$base_digest"
+          # Bazzite signs with --new-bundle-format=false; newer OCI
+          # attestations are separate and use a certificate, not this key.
+          cosign verify --new-bundle-format=false --key keys/bazzite-cosign.pub "$base_pinned"
+          skopeo inspect "docker://$base_pinned" | jq -e '.Labels["containers.bootc"] == "1"'
+          mkdir -p metadata
+          printf '%s\n' "$base_pinned" > metadata/base-image.txt
+          printf '%s\n' "$base" > metadata/base-image-request.txt
+          printf 'Verified base: `%s`\n' "$base_pinned" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and validate derivative
         env:
-          BASE_TAG: ${{ inputs.base_tag || 'stable' }}
           IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
@@ -307,7 +299,8 @@ jobs:
             *) echo "Invalid base desktop: $BASE_DESKTOP" >&2; exit 1 ;;
           esac
           base="$base_repo:$BASE_TAG"
-          # Use the exact signed base selected by the parallel preflight job.
+          [[ "$(cat metadata/base-image-request.txt)" == "$base" ]]
+          # Use the exact signed base resolved and verified by this job's preflight.
           base_pinned=$(cat metadata/base-image.txt)
           [[ "$base_pinned" == "$base_repo@"* ]]
           base_digest=${base_pinned#*@}
@@ -343,76 +336,32 @@ jobs:
                 --prune /sysroot/ --prune /run/ \
                 --label ostree.commit- --label ostree.final-diffid- \
                 --label rpmostree.inputhash- --config /chunkah-config.json \
-                --tag localhost/bazzite-tessel:experimental | sudo podman load
+                --tag localhost/bazzite-tessel:local-proof | sudo podman load
           else
             echo "Base has ordinary OCI metadata; preserving upstream layers"
-            sudo podman tag localhost/bazzite-tessel:raw localhost/bazzite-tessel:experimental
+            sudo podman tag localhost/bazzite-tessel:raw localhost/bazzite-tessel:local-proof
           fi
-          sudo podman image inspect localhost/bazzite-tessel:experimental |
+          sudo podman image inspect localhost/bazzite-tessel:local-proof |
             jq -e '.[0].Config.Labels |
               ."containers.bootc" == "1" and
               (has("ostree.final-diffid") | not) and
               (has("ostree.commit") | not) and
               (has("rpmostree.inputhash") | not)'
           sudo podman run --rm --tmpfs /run --network none --entrypoint /usr/bin/bootc \
-            localhost/bazzite-tessel:experimental container lint
+            localhost/bazzite-tessel:local-proof container lint
           sudo podman run --rm --entrypoint /usr/bin/rpm \
-            localhost/bazzite-tessel:experimental -q tessel-meta tessel-wc sddm steam
+            localhost/bazzite-tessel:local-proof -q tessel-meta tessel-wc sddm steam
           case "$BASE_DESKTOP" in
             kde) fallback=plasma.desktop ;;
             gnome) fallback=gnome.desktop ;;
           esac
           sudo podman run --rm --entrypoint /usr/bin/test \
-            localhost/bazzite-tessel:experimental -f "/usr/share/wayland-sessions/$fallback"
-          echo "BASE_PINNED=$base_pinned" >> "$GITHUB_ENV"
-          echo "TESSEL_COMMIT=$commit" >> "$GITHUB_ENV"
-      - name: Push immutable build
-        env:
-          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-$BASE_DESKTOP"
-          immutable_tag="build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          # Keep Podman rootful, just like the build and validation commands.
-          sudo podman push --authfile "$DOCKER_CONFIG/config.json" --digestfile "$RUNNER_TEMP/image-digest" \
-            localhost/bazzite-tessel:experimental "docker://$image:$immutable_tag"
-          pushed_digest=$(cat "$RUNNER_TEMP/image-digest")
-          # Read the digest that GHCR actually serves before signing.
-          digest=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:$immutable_tag")
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          if [[ "$digest" != "$pushed_digest" ]]; then
-            echo "Registry returned $digest (local push reported $pushed_digest)"
-          fi
-          printf 'PUBLISHED_IMAGE=%s\nPUBLISHED_DIGEST=%s\n' "$image" "$digest" >> "$GITHUB_ENV"
-      - name: Sign, verify and promote immutable build
-        env:
-          DOCKER_CONFIG: ${{ runner.temp }}/ghcr-auth
-        run: |
-          set -euo pipefail
-          image="$PUBLISHED_IMAGE"
-          digest="$PUBLISHED_DIGEST"
-          [[ "$image" == "ghcr.io/${GITHUB_REPOSITORY,,}-$BASE_DESKTOP" ]]
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          cosign sign --yes "$image@$digest"
-          cosign verify \
-            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/build.yml@$GITHUB_REF" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            "$image@$digest"
-          # Move the convenient test tag only AFTER the signed immutable build is available.
-          skopeo copy --preserve-digests --authfile "$DOCKER_CONFIG/config.json" \
-            "docker://$image@$digest" "docker://$image:experimental"
-          promoted=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --format '{{.Digest}}' "docker://$image:experimental")
-          [[ "$promoted" == "$digest" ]]
+            localhost/bazzite-tessel:local-proof -f "/usr/share/wayland-sessions/$fallback"
           {
-            echo "### Bazzite Tessel experimental ($BASE_DESKTOP base)"
+            echo "### Bazzite Tessel local proof ($BASE_DESKTOP base)"
             echo
-            echo "- Bazzite base: \`$BASE_PINNED\`"
-            echo "- Tessel source: \`$TESSEL_COMMIT\`"
-            echo "- Moving tag: \`$image:experimental\`"
-            echo "- Exact signed image: \`$image@$digest\`"
-            echo
-            echo "Make the GHCR package public before rebasing. See README for verification and rollback."
+            echo "- Bazzite base: \`$base_pinned\`"
+            echo "- Tessel source: \`$commit\`"
+            echo "- Validation: bootc lint and package/session checks passed"
+            echo "- Publication: disabled; image was not pushed, signed, or promoted"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Remove temporary registry credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP/ghcr-auth/config.json"
