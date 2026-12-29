@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Add a local non-Steam shortcut without KDE or GNOME helpers."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import urllib.parse
+
+
+DESKTOP_MIMES = {
+    "application/x-desktop",
+    "application/x-ms-dos-executable",
+    "application/x-msdownload",
+    "application/vnd.microsoft.portable-executable",
+}
+EXECUTABLE_MIMES = {
+    "application/x-executable",
+    "application/x-pie-executable",
+    "application/vnd.appimage",
+    "application/x-iso9660-appimage",
+    "application/x-shellscript",
+}
+
+
+class AddError(RuntimeError):
+    pass
+
+
+def show_error(message: str, dialog: bool, runner) -> None:
+    if dialog:
+        result = runner(
+            ["/usr/bin/zenity", "--title", "Error", "--error", "--text", message],
+            check=False,
+        )
+        if result.returncode != 0:
+            print(message, file=sys.stderr)
+    else:
+        print(message, file=sys.stderr)
+
+
+def run_checked(command: list[str], runner, **kwargs):
+    result = runner(command, check=False, **kwargs)
+    if result.returncode != 0:
+        raise AddError(f"command failed ({result.returncode}): {' '.join(command)}")
+    return result
+
+
+def add_to_steam(filename: str, runner) -> None:
+    encoded = urllib.parse.quote(filename, safe="")
+    # Preserve the existing Steam URL-handler workaround without following a
+    # predictable symlink in the shared temporary directory.
+    marker = "/tmp/addnonsteamgamefile"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(marker, flags, 0o600)
+    except FileExistsError:
+        # Steam's workaround only requires the marker to exist.  Reuse it only
+        # when it is a regular file owned by this unprivileged caller; never
+        # follow a symlink or truncate another user's file.
+        info = os.lstat(marker)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise AddError("Unsafe /tmp/addnonsteamgamefile marker")
+    else:
+        os.close(descriptor)
+    run_checked(["/usr/bin/steam", f"steam://addnonsteamgame/{encoded}"], runner)
+
+
+def main(argv: list[str], runner=subprocess.run) -> int:
+    dialog = False
+    arguments = argv[1:]
+    if arguments and arguments[0] == "-ui":
+        dialog = True
+        arguments = arguments[1:]
+    if not arguments or arguments[0] in {"-h", "--help"}:
+        print("Usage: steamos-add-to-steam [-ui] <path>")
+        return 0 if arguments else 1
+    if len(arguments) != 1:
+        show_error("Usage: steamos-add-to-steam [-ui] <path>", dialog, runner)
+        return 1
+    if os.geteuid() == 0:
+        show_error("This script cannot be run as root", dialog, runner)
+        return 1
+    if os.environ.get("XDG_SESSION_TYPE") == "tty":
+        result = runner(["/usr/bin/pgrep", "-x", "steam"], check=False)
+        if result.returncode != 0:
+            show_error("Cannot run this script from a tty if Steam is not running", dialog, runner)
+            return 1
+    filename = os.path.realpath(os.path.abspath(arguments[0]))
+    if not os.path.isfile(filename):
+        show_error(f"Error: File not found at '{arguments[0]}'", dialog, runner)
+        return 1
+    try:
+        result = run_checked(
+            ["/usr/bin/xdg-mime", "query", "filetype", filename],
+            runner,
+            capture_output=True,
+            text=True,
+        )
+        mime = result.stdout.strip()
+        if mime in DESKTOP_MIMES:
+            add_to_steam(filename, runner)
+        elif mime in EXECUTABLE_MIMES:
+            if not os.access(filename, os.X_OK):
+                show_error("Unable to add non-Steam game. Is the file executable?", dialog, runner)
+                return 1
+            add_to_steam(filename, runner)
+        else:
+            show_error(f"Unsupported file type: {mime}", dialog, runner)
+            return 1
+    except (AddError, OSError) as error:
+        show_error(str(error), dialog, runner)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

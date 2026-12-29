@@ -1,8 +1,10 @@
-rpms/
-output/
-metadata/
-*.ociarchive
-*.rpm
-*.log
 __pycache__/
-base-metadata/
+*.pyc
+.pytest_cache/
+/output/
+/metadata/
+/rpms/
+/pins.json
+/resolved.json
+/image-inspect.json
+/vm-output/

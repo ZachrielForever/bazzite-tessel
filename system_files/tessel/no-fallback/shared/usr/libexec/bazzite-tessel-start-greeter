@@ -1,0 +1,113 @@
+#!/bin/sh
+# Bazzite no-fallback derivative of the pinned Tessel e490fd12 greeter wrapper.
+# The session helper supplies --config /run/bazzite-tessel/appearance.json so
+# invalid persisted state cannot prevent the normal greeter from starting.
+# The Tessel login screen (greetd's greeter command, /etc/greetd/tessel-config.toml).
+# No user desktop autostart, portals, terminal shortcuts, or X11 fallback.
+unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+# greetd sets no PATH (issue #106).
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+export GDK_BACKEND=wayland
+export GTK_USE_PORTAL=0
+export GIO_USE_VFS=local
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=TesselLogin
+export XDG_CONFIG_HOME=/etc/tessel/login
+export XDG_CONFIG_DIRS=/etc/tessel/login
+# Accessibility stays enabled: dbus-run-session gives the greeter its own
+# session bus, where org.a11y.Bus (at-spi-bus-launcher) is D-Bus activated on
+# demand for GTK and the greeter's screen reader. Without at-spi2-core, silence
+# GTK's warnings about the missing accessibility bus.
+if [ ! -x /usr/libexec/at-spi-bus-launcher ] && [ ! -x /usr/lib/at-spi-bus-launcher ]; then
+    export GTK_A11Y=none
+fi
+# The login screen shows no HDR, so its compositor keeps the usual renderer
+# order (GLES2, then Vulkan, then software) instead of the session's Vulkan
+# first. Only the Nobara tessel-wc build reads this; it never forces a renderer.
+export WLR_RENDERER_PREFER_GLES2=1
+# Passwords are typed on the system keyboard layout (the one chosen at
+# installation or with localectl set-x11-keymap), not on tessel-wc's default
+# us. In order, read only: localed's X11 layout; the X11 file, which an
+# XKBLAYOUT=us in vconsole.conf hides from localed (Calamares writes only the
+# file and KEYMAP); with no X11 layout at all, the console keymap's. Values that
+# are not plain XKB name lists are ignored. tessel-configure-session does the
+# same for the session (resolve_system_keyboard).
+xorg_file=/etc/X11/xorg.conf.d/00-keyboard.conf
+vconsole_file=/etc/vconsole.conf
+keyboard=
+if command -v busctl >/dev/null 2>&1; then
+    keyboard=$(busctl --system --timeout=3 get-property org.freedesktop.locale1 /org/freedesktop/locale1 \
+        org.freedesktop.locale1 X11Layout X11Variant X11Options 2>/dev/null)
+fi
+keyboard_value() {
+    printf '%s\n' "$keyboard" | sed -n "${1}{s/^s \"\([A-Za-z0-9_,:+().-]*\)\"\$/\1/p}"
+}
+xorg_value() {
+    sed -n "s/^[[:space:]]*Option[[:space:]]*\"$1\"[[:space:]]*\"\([A-Za-z0-9_,:+().-]*\)\".*/\1/p" "$xorg_file" 2>/dev/null | head -n 1
+}
+layout=$(keyboard_value 1)
+variant=$(keyboard_value 2)
+options=$(keyboard_value 3)
+case "$layout/$variant" in
+    /*|us/)
+        xorg_layout=$(xorg_value XkbLayout)
+        xorg_variant=$(xorg_value XkbVariant)
+        if [ -n "$xorg_layout" ] && { [ -z "$layout" ] || [ "$xorg_layout/$xorg_variant" != us/ ]; }; then
+            layout=$xorg_layout
+            variant=$xorg_variant
+            options=$(xorg_value XkbOptions)
+            # Calamares writes "us,ru" with "phonetic" for ",phonetic".
+            case "$layout/$variant" in
+                */|*/*,*) ;;
+                *,*/*) variant=",$variant" ;;
+            esac
+        fi
+        ;;
+esac
+if [ -z "$layout" ]; then
+    keymap=$(sed -n "s/^KEYMAP=[\"']\{0,1\}\([A-Za-z0-9_.-]*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" "$vconsole_file" 2>/dev/null | head -n 1)
+    # systemd's table, else the keymap's own name (br, fr-oss) if XKB has it.
+    keyboard=$(awk -v keymap="$keymap" '
+        function value(text) { return text == "-" ? "" : text }
+        keymap == "" { exit }
+        FILENAME ~ /kbd-model-map$/ {
+            if ($1 == keymap && NF >= 5) {
+                gsub(/terminate:[^,]*,?/, "", $5)
+                sub(/,$/, "", $5)
+                print value($2) "\n" value($4) "\n" value($5)
+                exit
+            }
+            next
+        }
+        /^!/ { section = $2; next }
+        section == "layout" && $1 == keymap { print $1; exit }
+        section == "variant" && substr($2, 1, length($2) - 1) "-" $1 == keymap {
+            print substr($2, 1, length($2) - 1) "\n" $1
+            exit
+        }' /usr/share/systemd/kbd-model-map /usr/share/X11/xkb/rules/evdev.lst 2>/dev/null)
+    layout=$(printf '%s\n' "$keyboard" | sed -n 1p)
+    variant=$(printf '%s\n' "$keyboard" | sed -n 2p)
+    options=$(printf '%s\n' "$keyboard" | sed -n 3p)
+fi
+if [ -n "$layout" ]; then
+    export XKB_DEFAULT_LAYOUT="$layout"
+    if [ -n "$variant" ]; then export XKB_DEFAULT_VARIANT="$variant"; fi
+    if [ -n "$options" ]; then export XKB_DEFAULT_OPTIONS="$options"; fi
+fi
+unset keyboard keymap layout variant options xorg_file xorg_layout xorg_variant vconsole_file
+umask 077
+# Keep what the compositor and the greeter say in the journal (identifier
+# tessel-login-greeter). greetd gives them the console, where a login screen
+# that never appears leaves nothing to read afterwards. In the journal the
+# compositor is verbose (-V): which screens and GPU it found and when its
+# console was taken away are what explain a login screen that is not shown.
+verbose=
+journal=
+if [ -z "${TESSEL_LOGIN_CONSOLE:-}" ] && command -v systemd-cat >/dev/null 2>&1 \
+    && systemd-cat --identifier=tessel-login-greeter true 2>/dev/null; then
+    verbose=-V
+    journal="systemd-cat --identifier=tessel-login-greeter --stderr-priority=warning"
+fi
+set -- $journal /usr/bin/dbus-run-session -- /usr/bin/tessel-wc $verbose --config-dir /etc/tessel/login/tessel-wc \
+    --session /usr/libexec/bazzite-tessel-greeter
+exec "$@"

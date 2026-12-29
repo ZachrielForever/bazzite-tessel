@@ -1,0 +1,6 @@
+#!/usr/bin/sh
+# Run Tessel's greeter with the complete runtime-validated appearance generated
+# by bazzite-tessel-greetd-config.service. The persisted file is not replaced
+# merely because it contains a loadable but unapproved session string.
+set -eu
+exec /usr/lib/tessel/tessel-login --config /run/bazzite-tessel/appearance.json

@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# Staged manual Return action: save Game Mode as Tessel's next login default,
+# then exit to the greetd greeter.  This is not an automatic SteamOS switch.
+set -Eeuo pipefail
+
+is_tessel() {
+    local pid="${TESSEL_WC_PID:-}"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+        [[ -r "/proc/$pid/comm" && -O "/proc/$pid" ]] &&
+        [[ "$(cat "/proc/$pid/comm")" == tessel-wc ]]
+}
+
+if [[ "${1:-}" != --switch ]]; then
+    is_tessel || { echo "No active Tessel compositor in this session" >&2; exit 1; }
+    forward=()
+    for name in \
+        TESSEL_WC_PID XDG_RUNTIME_DIR WAYLAND_DISPLAY DISPLAY XAUTHORITY \
+        DBUS_SESSION_BUS_ADDRESS XDG_SESSION_ID XDG_SESSION_TYPE \
+        XDG_CURRENT_DESKTOP DESKTOP_SESSION; do
+        if [[ -n "${!name:-}" ]]; then
+            forward+=("--setenv=${name}=${!name}")
+        fi
+    done
+    exec systemd-run --user --collect --no-block \
+        --unit=bazzite-tessel-return-to-gamemode \
+        "${forward[@]}" \
+        /usr/libexec/bazzite-tessel-return-to-gamemode --switch
+fi
+
+is_tessel || exit 1
+# Never end the Tessel session if saving the validated default fails.
+/usr/libexec/bazzite-tessel-session-choice set gamescope-session-ogui-steam
+if is_tessel; then
+    /usr/bin/tessel-wc --exit
+fi

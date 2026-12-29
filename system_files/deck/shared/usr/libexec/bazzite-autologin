@@ -1,0 +1,78 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+IMAGE_INFO=${IMAGE_INFO:-/usr/share/ublue-os/image-info.json}
+SDDM_CONF_DIR=${SDDM_CONF_DIR:-/etc/sddm.conf.d}
+SDDM_MAIN_CONF=${SDDM_MAIN_CONF:-/etc/sddm.conf}
+SESSION_DIR=${SESSION_DIR:-/usr/share/wayland-sessions}
+DESKTOP_AUTOLOGIN=${DESKTOP_AUTOLOGIN:-/etc/bazzite/desktop_autologin}
+METADATA_FILTER="/usr/share/ublue-os/tessel/image-metadata.jq"
+if [[ ! -s "$IMAGE_INFO" ]] || ! METADATA=$(jq -er -s -f "$METADATA_FILTER" < "$IMAGE_INFO" 2>/dev/null); then
+    echo "Valid, complete Tessel image metadata is required; refusing autologin setup" >&2
+    exit 1
+fi
+IFS=$'\t' read -r \
+    IMAGE_NAME BASE_IMAGE_NAME IMAGE_BRANCH BUILD_DECK BUILD_NVIDIA BUILD_TESSEL \
+    TESSEL_SESSION_MODE TESSEL_PROOF_MODE DESKTOP_ENVIRONMENT DESKTOP_SESSION \
+    FEDORA_VERSION IMAGE_REF IMAGE_TAG TESSEL_COMMIT \
+      METADATA_IMAGE_VENDOR METADATA_VERSION METADATA_VERSION_PRETTY <<< "$METADATA"
+
+[[ "$IMAGE_NAME" == "bazzite-tessel-mesa" && "$BUILD_DECK" == "TRUE" ]] || {
+    echo "bazzite-autologin is only valid for bazzite-tessel-mesa" >&2
+    exit 1
+}
+[[ "$DESKTOP_SESSION" == "tessel.desktop" ]] || {
+    echo "Unexpected Tessel desktop session metadata" >&2
+    exit 1
+}
+
+USER=$(id -nu 1000)
+BAZZITE_CONF="$SDDM_CONF_DIR/zz-bazzite-autologin.conf"
+HOLO_CONF="$SDDM_CONF_DIR/zz-holo-autologin.conf"
+GAME_SESSION="gamescope-session-ogui-steam.desktop"
+
+rm -f "$SDDM_CONF_DIR/zz-steamos-autologin.conf" \
+      "$SDDM_CONF_DIR/zzt-steamos-temp-login.conf" \
+      "$SDDM_CONF_DIR/zz-tessel-autologin.conf" \
+      "$SDDM_CONF_DIR/steamos.conf" \
+      "$SDDM_CONF_DIR/99-plasma-setup.conf"
+
+if [[ ! -f "$DESKTOP_AUTOLOGIN" ]]; then
+    SESSION="$GAME_SESSION"
+else
+    SESSION="$DESKTOP_SESSION"
+fi
+[[ -f "$SESSION_DIR/$SESSION" ]] || {
+    echo "Approved session is missing: $SESSION" >&2
+    exit 1
+}
+
+mkdir -p "$SDDM_CONF_DIR"
+cat > "$BAZZITE_CONF" <<EOF
+[Autologin]
+User=${USER}
+EOF
+
+# Preserve only one approved Session value; discard every other stale setting.
+SAVED_SESSION=""
+if [[ -f "$HOLO_CONF" ]]; then
+    mapfile -t saved_lines < <(sed -n 's/^Session=//p' "$HOLO_CONF")
+    if (( ${#saved_lines[@]} == 1 )); then
+        SAVED_SESSION=${saved_lines[0]}
+    fi
+fi
+case "$SAVED_SESSION" in
+    "$DESKTOP_SESSION"|"$GAME_SESSION") SESSION="$SAVED_SESSION" ;;
+    *) ;;
+esac
+cat > "$HOLO_CONF" <<EOF
+[Autologin]
+Session=${SESSION}
+EOF
+
+# Future config timestamps prevent SDDM from detecting temporary session changes.
+config_paths=()
+[[ ! -e "$SDDM_MAIN_CONF" ]] || config_paths+=("$SDDM_MAIN_CONF")
+config_paths+=("$SDDM_CONF_DIR")
+find "${config_paths[@]}" -maxdepth 1 -newermt now \
+  -print -exec touch -h -m -d @0 {} +

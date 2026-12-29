@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+# Fixed launchers for greetd [initial_session].  No input is evaluated as shell
+# code; the generator only permits the three exact arguments below on Mesa and
+# the first one on NVIDIA.
+set -Eeuo pipefail
+
+[[ "$#" == 1 ]] || {
+    echo "Usage: bazzite-tessel-initial-session SESSION" >&2
+    exit 64
+}
+
+case "$1" in
+    tessel)
+        export XDG_SESSION_TYPE=wayland
+        export XDG_SESSION_DESKTOP=tessel
+        export XDG_CURRENT_DESKTOP='Tessel:wlroots'
+        export DESKTOP_SESSION=tessel
+        exec /usr/lib/tessel/tessel-start-session \
+            /usr/lib/tessel/tessel-session-launch \
+            --startup /usr/lib/tessel/tessel-session-transition
+        ;;
+    gamescope-session-ogui-steam)
+        export XDG_SESSION_TYPE=wayland
+        export XDG_SESSION_DESKTOP=gamescope-session-ogui-steam
+        export XDG_CURRENT_DESKTOP=gamescope
+        export DESKTOP_SESSION=gamescope-session-ogui-steam
+        exec /usr/lib/tessel/tessel-start-session \
+            /usr/bin/gamescope-session-plus ogui-steam
+        ;;
+    gamescope-session-steam)
+        export XDG_SESSION_TYPE=wayland
+        export XDG_SESSION_DESKTOP=gamescope-session-steam
+        export XDG_CURRENT_DESKTOP=gamescope
+        export DESKTOP_SESSION=gamescope-session-steam
+        exec /usr/lib/tessel/tessel-start-session \
+            /usr/bin/gamescope-session-plus steam
+        ;;
+    *)
+        echo "Unapproved Tessel initial session: ${1:-<missing>}" >&2
+        exit 64
+        ;;
+esac

@@ -1,0 +1,9 @@
+#!/usr/bin/bash
+set -Eeuo pipefail
+
+# Enable NTP
+timedatectl set-ntp true
+
+# Allow Tailscale Control; check escaping separately before invoking Tailscale.
+operator=$(systemd-escape "$1")
+tailscale set --operator="$operator"

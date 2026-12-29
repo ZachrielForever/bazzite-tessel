@@ -1,0 +1,16 @@
+# Tessel login is the only enabled display manager in this image.
+enable tessel-login.service
+disable greetd.service
+disable sddm.service
+disable plasmalogin.service
+disable gdm.service
+disable lightdm.service
+disable slim.service
+disable lxdm.service
+disable kdm.service
+disable xdm.service
+disable cosmic-greeter.service
+disable phrog.service
+disable mddm.service
+disable fedora-kinoite-plasmalogin-workaround.service
+disable plasma-setup.service

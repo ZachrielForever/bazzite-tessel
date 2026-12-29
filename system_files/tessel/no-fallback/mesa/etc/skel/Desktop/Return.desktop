@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Log out to Game Mode
+Comment=Save Game Mode as the next login default and return to the Tessel greeter
+Exec=/usr/libexec/bazzite-tessel-return-to-gamemode
+Icon=steam
+Terminal=false
+Categories=Game;

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "scenario": "hard-weak",
+  "source_image": "localhost/bazzite-tessel-mesa:phase1-20261229-r4-raw",
+  "source_image_id": "388d11dd0da61cd62021761c830b7740d1bece2e65b0c71f25f63c7d4c4956bd",
+  "source_image_digest": "sha256:b64be539ad70b01642b17700f156b1a5022606817985a742872937c54e85b17d",
+  "source_revision": "adea1e4401c85e0f019779602eacf5b0dc168430",
+  "tessel_commit": "e490fd12ee56cc1178fe629facea10aee6d70ea4",
+  "pre_count": 2617,
+  "remove_count": 207,
+  "post_count": 2410,
+  "files": {
+    "keep.tsv": "ae027535feaeac79e3a34525cd93c5c1850fe8551d2b7c52f3e8f0f05ebb6bd0",
+    "remove.tsv": "d54b23afaf559fb39cceec1b20f7934c9eb928d712985a623973d27335043cbb",
+    "path-review.tsv": "7bd74bbeac0eac3e16e69e835e97f55c43de2724a416c4ee1b684bbad6dddd00"
+  },
+  "external_evidence": {
+    "shared_library_manifest_sha256": "e154987eada34fb47d4050885a23cafaf68a9f719aeda0b5954b71a8f86e8cb0",
+    "shared_library_rows": 13541,
+    "verification_json_sha256": "7d794f2b94d1631fa6ade76939d4d2707476fba14bbda34046e847da05b153ba",
+    "independent_check_sha256": "a72726ed97bb270a3a705100eed0d3157bc905d30234cc6c0c5151b016a2c481",
+    "independent_review": "completed-read-only-no-package-set-discrepancy-runtime-still-pending",
+    "appearance_packaged_sha256": "e6f9688924e2d3964cc4eb2c181659f607ee05aab8d25c181fef0fa840dbf324",
+    "appearance_migrated_sha256": "aa5fb354cf31eefe3cb4ca6c0e3fd16f52d791b0e4abbc1cbbd2ea9ceedfbf6e"
+  },
+  "proof_boundary": "static package transaction only; runtime and plugin validation pending"
+}

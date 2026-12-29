@@ -1,0 +1,15 @@
+[Unit]
+Description=Generate the staged Bazzite-Tessel greetd configuration
+Before=tessel-login.service
+After=systemd-user-sessions.service accounts-daemon.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/test -s /usr/share/ublue-os/image-info.json
+ExecStartPre=/usr/bin/test -x /usr/libexec/bazzite-tessel-greetd-config
+ExecStart=/usr/libexec/bazzite-tessel-greetd-config
+RemainAfterExit=yes
+UMask=0077
+
+[Install]
+RequiredBy=tessel-login.service

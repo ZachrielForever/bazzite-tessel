@@ -1,0 +1,5 @@
+#!/usr/bin/bash
+# Compatibility stop hook for Sunshine service overrides.  No KWin state was
+# created by the no-fallback start hook, so there is nothing to restore.
+set -Eeuo pipefail
+exit 0

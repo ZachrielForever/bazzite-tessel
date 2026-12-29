@@ -1,0 +1,434 @@
+#!/usr/bin/python3
+"""Read or change Tessel's supported saved default session.
+
+`get` reports a typed JSON presence/type/value object; `effective` applies
+the same marker policy as greetd; `status` reports both.  The privileged write is
+delegated to Tessel's own tessel-login-helper through pkexec.  This client
+does not control services, PAM, greetd IPC, or D-Bus.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess
+import sys
+
+
+# All security-relevant paths are fixed.  Tests may replace module constants
+# in process, but callers cannot redirect policy or request construction through
+# their environment.  The privileged helper independently reloads its fixed
+# configuration and installed-session roots.
+IMAGE_INFO = Path("/usr/share/ublue-os/image-info.json")
+METADATA_MODULE = Path(__file__).resolve().parent.parent / "share/ublue-os/tessel/image_metadata.py"
+APPEARANCE = Path("/etc/tessel/login/appearance.json")
+HELPER = Path("/usr/lib/tessel/tessel-login-helper")
+SESSION_ROOT = Path("/usr/share/wayland-sessions")
+DESKTOP_MARKER = Path("/etc/bazzite/desktop_autologin")
+DISABLE_AUTOLOGIN = Path("/etc/bazzite-tessel/disable-autologin")
+CAS_SCHEMA = 1
+FIELDS = (
+    "picture", "placement", "background_color", "blur_strength", "transparency",
+    "idle_seconds", "clock_24h", "default_session",
+)
+DEFAULTS = {
+    "picture": "/usr/share/wallpapers/tessel/slate-3840x2160.png",
+    "placement": "fill",
+    "background_color": "#161820",
+    "blur_strength": 50,
+    "transparency": 5,
+    "idle_seconds": 30,
+    "clock_24h": False,
+    "default_session": "tessel",
+}
+ALIASES = {
+    "tessel.desktop": "tessel",
+    "gamescope-session-ogui-steam.desktop": "gamescope-session-ogui-steam",
+    "gamescope-session-steam.desktop": "gamescope-session-steam",
+}
+
+
+class ChoiceError(RuntimeError):
+    pass
+
+
+def regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode) and not path.is_symlink()
+    except FileNotFoundError:
+        return False
+
+
+def strict_json_loads(text: str):
+    """Match serde_json parsing before duplicate keys collapse."""
+    def constant(value: str):
+        raise ChoiceError(f"non-standard JSON constant: {value}")
+
+    def integer(value: str) -> int:
+        digits = value[1:] if value.startswith("-") else value
+        if len(digits) > 20:
+            raise ChoiceError("JSON integer is outside the supported range")
+        try:
+            number = int(value)
+        except (ValueError, OverflowError) as error:
+            raise ChoiceError("JSON integer is outside the supported range") from error
+        if not -(1 << 63) <= number <= (1 << 64) - 1:
+            raise ChoiceError("JSON integer is outside the supported range")
+        return number
+
+    def floating(value: str) -> float:
+        try:
+            number = float(value)
+        except (ValueError, OverflowError) as error:
+            raise ChoiceError("JSON number is outside the finite range") from error
+        if not math.isfinite(number):
+            raise ChoiceError("JSON number is outside the finite range")
+        return number
+
+    def validate_depth() -> None:
+        depth = 0
+        in_string = False
+        escaped = False
+        for char in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char in "[{":
+                depth += 1
+                if depth > 127:
+                    raise ChoiceError("JSON recursion limit exceeded")
+            elif char in "]}":
+                depth -= 1
+
+    def encode_string(value: str) -> None:
+        try:
+            value.encode("utf-8", "strict")
+        except UnicodeError as error:
+            raise ChoiceError("JSON string contains an unpaired surrogate") from error
+
+    def validate_unicode(item) -> None:
+        pending = [item]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, str):
+                encode_string(current)
+            elif isinstance(current, list):
+                pending.extend(current)
+            elif isinstance(current, dict):
+                continue
+
+    def object_pairs(pairs):
+        for key, child in pairs:
+            encode_string(key)
+            validate_unicode(child)
+        return dict(pairs)
+
+    validate_depth()
+    value = json.loads(
+        text,
+        parse_constant=constant,
+        parse_int=integer,
+        parse_float=floating,
+        object_pairs_hook=object_pairs,
+    )
+    validate_unicode(value)
+    return value
+
+
+def read_json(path: Path, *, optional: bool = False) -> dict:
+    if optional:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+    if not regular_file(path):
+        raise ChoiceError(f"expected a regular non-symlink JSON file: {path}")
+    try:
+        value = strict_json_loads(path.read_text(encoding="utf-8"))
+    except ChoiceError:
+        raise
+    except (OSError, UnicodeError, ValueError, RecursionError) as error:
+        raise ChoiceError(f"cannot read JSON {path}: {error}") from error
+    if not isinstance(value, dict):
+        raise ChoiceError(f"JSON root is not an object: {path}")
+    return value
+
+
+def validated_metadata(info: dict) -> dict[str, str]:
+    """Load the fixed shared validator and require the complete variant tuple."""
+    try:
+        namespace = runpy.run_path(str(METADATA_MODULE))
+        return namespace["validate_no_fallback"](info)
+    except Exception as error:
+        raise ChoiceError(f"invalid complete image metadata: {error}") from error
+
+
+def policy() -> tuple[dict, set[str]]:
+    info = validated_metadata(read_json(IMAGE_INFO))
+    image = info["image-name"]
+    mode = info["tessel-session-mode"]
+    if image == "bazzite-tessel-mesa" and mode == "deck":
+        allowed = {"tessel", "gamescope-session-ogui-steam", "gamescope-session-steam"}
+    elif image == "bazzite-tessel-nvidia-open" and mode == "desktop":
+        allowed = {"tessel"}
+    else:
+        raise ChoiceError(f"unsupported image/session combination: {image}/{mode}")
+    return info, allowed
+
+
+def marker_state(path: Path, *, disable_marker: bool = False) -> str:
+    """Return missing/valid/invalid/present without following symlinks."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "invalid"
+    if disable_marker:
+        return "present"
+    return "valid" if stat.S_ISREG(info.st_mode) else "invalid"
+
+
+def effective_session(info: dict, allowed: set[str], raw: dict) -> str | None:
+    """Return the same initial-session policy used by the greetd generator.
+
+    None means the normal greeter.  A missing key is distinct from an explicit
+    saved Tessel choice; the marker policy applies only to the missing key.
+    """
+    if marker_state(DISABLE_AUTOLOGIN, disable_marker=True) != "missing":
+        return None
+    if "default_session" in raw:
+        # Presence, not truthiness or null-ness, selects the saved-choice path.
+        # Only canonical installed session IDs are valid; aliases are migrated
+        # at build time and otherwise fail closed to the normal greeter.
+        saved = raw["default_session"]
+        if isinstance(saved, str) and saved in allowed:
+            return saved
+        return None
+    if info.get("image-name") == "bazzite-tessel-mesa":
+        desktop_state = marker_state(DESKTOP_MARKER)
+        if desktop_state == "missing":
+            return "gamescope-session-ogui-steam"
+        if desktop_state != "valid":
+            return None
+    return "tessel"
+
+
+def default_picture() -> str:
+    # Match Tessel's candidate-list behavior for ordinary picture files.  A
+    # directory candidate needs Tessel's sized-image selection; refuse to guess
+    # it rather than sending a different expected appearance to the helper.
+    for list_path in (Path("/etc/tessel/default-wallpapers"), Path("/usr/share/tessel/default-wallpapers")):
+        if not regular_file(list_path):
+            continue
+        try:
+            lines = list_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as error:
+            raise ChoiceError(f"cannot read wallpaper candidates: {error}") from error
+        for line in lines:
+            candidate = line.strip()
+            if not candidate or candidate.startswith("#") or not candidate.startswith("/"):
+                continue
+            path = Path(candidate)
+            if path.is_dir():
+                raise ChoiceError("wallpaper directory defaults require Tessel Settings; no change was made")
+            if path.is_file():
+                return candidate
+    return DEFAULTS["picture"]
+
+
+def raw_appearance() -> dict:
+    """Return the on-disk object without inventing a saved session key."""
+    return read_json(APPEARANCE, optional=True)
+
+
+def helper_appearance(raw: dict | None = None) -> dict:
+    """Return the defaulted representation required by Tessel's helper CAS.
+
+    Tessel's own Appearance::load supplies these defaults when keys are absent.
+    This representation is used only for compare-and-swap requests, never for
+    reporting whether a user actually saved a choice.  A caller validating a
+    status snapshot must pass that same raw object rather than rereading disk.
+    """
+    if raw is None:
+        raw = raw_appearance()
+    current = dict(DEFAULTS)
+    if "picture" not in raw:
+        current["picture"] = default_picture()
+    for field in FIELDS:
+        if field in raw:
+            # The helper compares `expected` with its raw, defaulted current
+            # object.  Never canonicalize this side of the CAS: an old alias
+            # must match exactly so a canonical replacement can repair it.
+            current[field] = raw[field]
+    return {field: current[field] for field in FIELDS}
+
+
+def installed_session(session: str) -> Path:
+    path = SESSION_ROOT / f"{session}.desktop"
+    if not regular_file(path):
+        raise ChoiceError(f"approved session is not installed as a regular desktop file: {session!r}")
+    return path
+
+
+def cas_expected_from_status(text: str, allowed: set[str]) -> dict:
+    """Validate the status-bound CAS snapshot without rereading appearance."""
+    try:
+        status = strict_json_loads(text)
+    except (ChoiceError, ValueError, RecursionError) as error:
+        raise ChoiceError(f"invalid session-status JSON: {error}") from error
+    if not isinstance(status, dict):
+        raise ChoiceError("session status must be an object")
+    if type(status.get("cas_schema")) is not int or status["cas_schema"] != CAS_SCHEMA:
+        raise ChoiceError("unsupported session-status CAS schema")
+    if status.get("allowed_sessions") != sorted(allowed):
+        raise ChoiceError("session-status allowed sessions contradict current policy")
+    expected = status.get("cas_expected")
+    if not isinstance(expected, dict) or set(expected) != set(FIELDS):
+        raise ChoiceError("session status must contain the complete eight-field CAS snapshot")
+    # Bind the typed saved-choice report to the same snapshot.  This prevents a
+    # malformed or substituted status from authorizing an unrelated migration.
+    saved_choice = status.get("saved_choice")
+    saved_valid = status.get("saved_choice_valid")
+    saved_type = status.get("saved_value_type")
+    if type(saved_choice) is not bool or type(saved_valid) is not bool or not isinstance(saved_type, str):
+        raise ChoiceError("invalid typed saved-choice status")
+    if "saved_value" not in status or "saved_default_session" not in status:
+        raise ChoiceError("incomplete typed saved-choice status")
+    saved = status["saved_value"]
+    reported_state = {"present": saved_choice, "type": saved_type, "value": saved}
+    actual_state = saved_state({"default_session": saved}) if saved_choice else saved_state({})
+    if reported_state != actual_state:
+        raise ChoiceError("contradictory typed saved-choice report")
+    expected_saved = saved if saved_choice else DEFAULTS["default_session"]
+    if expected.get("default_session") != expected_saved:
+        raise ChoiceError("CAS snapshot contradicts the saved-choice report")
+    expected_valid = saved_choice and isinstance(saved, str) and saved in allowed
+    if saved_valid != expected_valid:
+        raise ChoiceError("contradictory saved-choice validity")
+    expected_default = saved if isinstance(saved, str) else None
+    if status["saved_default_session"] != expected_default:
+        raise ChoiceError("contradictory saved default-session report")
+    return expected
+
+
+def write_default(session: str, allowed: set[str], *, expected: dict | None = None) -> str:
+    # Accept an old desktop-file alias only as input; every newly persisted
+    # value is the canonical session ID understood by the helper and greeter.
+    session = ALIASES.get(session, session)
+    if session not in allowed:
+        raise ChoiceError(f"unapproved session for this image: {session!r}")
+    # The helper independently checks its installed-session list.  This client
+    # allowlist is not a privileged boundary; static image validation separately
+    # rejects unapproved system/local session entries and unexpected Exec lines.
+    for approved in allowed:
+        installed_session(approved)
+    installed_session(session)
+    if not regular_file(HELPER) or not os.access(HELPER, os.X_OK):
+        raise ChoiceError(f"Tessel login helper is not executable: {HELPER}")
+    current = helper_appearance() if expected is None else expected
+    if set(current) != set(FIELDS):
+        raise ChoiceError("CAS expected state must contain exactly the eight appearance fields")
+    new = dict(current)
+    new["default_session"] = session
+    request = json.dumps({"expected": current, "appearance": new}, separators=(",", ":"))
+    command = [str(HELPER)] if os.geteuid() == 0 else ["/usr/bin/pkexec", str(HELPER)]
+    result = subprocess.run(command, input=request, text=True, capture_output=True, check=False)
+    if result.returncode != 0:
+        raise ChoiceError(f"Tessel login helper rejected the change ({result.returncode}): {result.stderr.strip()}")
+    if result.stdout.strip():
+        print(result.stdout.strip())
+    return session
+
+
+def saved_state(raw: dict) -> dict:
+    """Return an unambiguous typed representation of the exact raw value."""
+    if "default_session" not in raw:
+        return {"present": False, "type": "missing", "value": None}
+    value = raw["default_session"]
+    if value is None:
+        value_type = "null"
+    elif isinstance(value, bool):
+        value_type = "boolean"
+    elif isinstance(value, str):
+        value_type = "string"
+    elif isinstance(value, (int, float)):
+        value_type = "number"
+    elif isinstance(value, list):
+        value_type = "array"
+    elif isinstance(value, dict):
+        value_type = "object"
+    else:
+        raise ChoiceError("unsupported saved-session value type")
+    return {"present": True, "type": value_type, "value": value}
+
+
+USAGE = "usage: bazzite-tessel-session-choice get|effective|list|status | set SESSION | set-cas SESSION < STATUS"
+
+
+def main(argv: list[str]) -> int:
+    try:
+        if len(argv) < 2:
+            raise ChoiceError(USAGE)
+        info, allowed = policy()
+        action = argv[1]
+        if action == "set" and len(argv) == 3:
+            canonical = write_default(argv[2], allowed)
+            print(canonical)
+            return 0
+        if action == "set-cas" and len(argv) == 3:
+            expected = cas_expected_from_status(sys.stdin.read(), allowed)
+            canonical = write_default(argv[2], allowed, expected=expected)
+            print(canonical)
+            return 0
+        if action == "list" and len(argv) == 2:
+            print("\n".join(sorted(allowed)))
+            return 0
+        if action not in {"get", "effective", "status"} or len(argv) != 2:
+            raise ChoiceError(USAGE)
+
+        raw = raw_appearance()
+        state = saved_state(raw)
+        saved_present = state["present"]
+        saved = state["value"]
+        saved_valid = isinstance(saved, str) and saved in allowed
+        effective = effective_session(info, allowed, raw)
+        if action == "get":
+            # Never use sentinel strings: absent, null, "unset", and "invalid"
+            # remain distinct to machine consumers.
+            print(json.dumps(state, sort_keys=True))
+        elif action == "effective":
+            print(effective or "greeter")
+        else:
+            print(json.dumps({
+                "cas_schema": CAS_SCHEMA,
+                "cas_expected": helper_appearance(raw),
+                "default_session": effective,
+                "saved_default_session": saved if isinstance(saved, str) else None,
+                "saved_choice": saved_present,
+                "saved_choice_valid": saved_valid,
+                "saved_value": saved,
+                "saved_value_type": state["type"],
+                "autologin": effective is not None,
+                "allowed_sessions": sorted(allowed),
+                "automatic_steamos_session_switching": "pending-upstream-greetd-backend",
+            }, sort_keys=True))
+    except (ChoiceError, OSError, ValueError, RecursionError) as error:
+        print(f"Bazzite-Tessel session choice failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,0 +1,5 @@
+#!/usr/bin/bash
+# Compatibility name retained for Bazzite callers.  The no-fallback image has
+# no Konsole/Plasma dependency; Ptyxis is the retained terminal application.
+set -Eeuo pipefail
+exec /usr/bin/ptyxis "$@"

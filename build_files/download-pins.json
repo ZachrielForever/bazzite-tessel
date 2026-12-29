@@ -1,0 +1,59 @@
+{
+  "libextest.so": {
+    "url": "https://github.com/ublue-os/extest/releases/download/1.0.5/libextest.so",
+    "sha256": "70ef0b4dc19da19dceddd302ea3185ffad1c6db1f02e0e4f5c950dfa705b6cd3"
+  },
+  "libextest64.so": {
+    "url": "https://github.com/ublue-os/extest/releases/download/1.0.5/libextest64.so",
+    "sha256": "bf43a636760514807a998e54851253032907cd3f0a42ea510e23b362bb83a0a1"
+  },
+  "ujust-picker": {
+    "url": "https://github.com/ublue-os/bazzite-ujust-picker/releases/download/2025-12-09-044005/bazzite-ujust-picker_Linux_x86_64",
+    "sha256": "7358f276c2843409f19c875a68391a015aee08ed4c26328866bb640a42dc49b6"
+  },
+  "sunshine-postinst": {
+    "url": "https://raw.githubusercontent.com/ykshek/Sunshine/1347f9ef290c089b815cf186f7d361470bdb9ef7/src_assets/linux/misc/postinst",
+    "sha256": "a7024e596a30439f8a822d1d3a69c0600c264509071abee0202170107581c818"
+  },
+  "winetricks": {
+    "url": "https://raw.githubusercontent.com/Winetricks/winetricks/b76e1ee79ac57d7aceb384f74518fc423265810c/src/winetricks",
+    "sha256": "431f82fc74000e6c864409f1d8fb495d696c03928808e3e8acffc45179312a7b"
+  },
+  "dxvk.conf": {
+    "url": "https://raw.githubusercontent.com/doitsujin/dxvk/3a4c6fa3cb1548d56a90a38dd8f526b6c13e63fd/dxvk.conf",
+    "sha256": "9fe639a5a61575c31f005af1dbd7794d47c7d82778a91af3f1ea443b62139d5a"
+  },
+  "waydroid-choose-gpu.sh": {
+    "url": "https://raw.githubusercontent.com/ublue-os/waydroid-scripts/e4a5234076ef45f1f74e6086ea2df0fb3a3183e7/waydroid-choose-gpu.sh",
+    "sha256": "310ccf74d63212a14199d73bbcfc91474e4ab2dcd72cb99dd9e9b26bcbf57125"
+  },
+  "distrobox-docker.ini": {
+    "url": "https://raw.githubusercontent.com/ublue-os/toolboxes/c8809b894cbb6035d5df091db419b7859da9d46d/apps/docker/distrobox.ini",
+    "sha256": "94b89f2b85249002efa673eea0da35371cf4e76ed37cf9b87e79cb64c591a66c"
+  },
+  "distrobox-incus.ini": {
+    "url": "https://raw.githubusercontent.com/ublue-os/toolboxes/c8809b894cbb6035d5df091db419b7859da9d46d/apps/incus/distrobox.ini",
+    "sha256": "9d92fc54fda043421dcb89f54b589828efd592c895b3efa1105a0e30eb7cf209"
+  },
+  "bash-preexec.sh": {
+    "url": "https://raw.githubusercontent.com/ublue-os/bash-preexec/8926de0a1f69d17f5b05099cfaaa52d833084c2f/bash-preexec.sh",
+    "sha256": "e0c74f45709392451262b9178b3ec992139af85f026ea5ed0eface4446cf2fea"
+  },
+  "flathub.flatpakrepo": {
+    "url": "https://dl.flathub.org/repo/flathub.flatpakrepo",
+    "sha256": "3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a"
+  },
+  "gamemode-news": {
+    "url": "https://raw.githubusercontent.com/ublue-os/bazzite-gamemode-news/d7890d8e3bd2dca89c9816247cc9e75e955bc6b5/announcements.json",
+    "sha256": "def54d709e8adeb9def6cf3f32d56341d60e3e2a750e4303129ef011ab24e982"
+  },
+  "jupiter-dock-updater": {
+    "repository": "https://gitlab.com/evlaV/jupiter-dock-updater-bin.git",
+    "commit": "845bd4fb22db2c4e7c5f7cc69dcb9040704cdbad",
+    "checksum_manifest": "bazzite-deck/jupiter-dock-updater.SHA256SUMS"
+  },
+  "steam-bootstrap-manifest": {
+    "path": "steam_bootstrap/steam_client_steamdeck_stable_steamrt64.manifest",
+    "sha256": "d77f1c931958a16136a0a2c91eb54db0de8249584df0de911e6152681a432092"
+  }
+}
