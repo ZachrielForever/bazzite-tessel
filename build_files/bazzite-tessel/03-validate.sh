@@ -38,7 +38,7 @@ validate_session_allowlist() {
             # plasma.desktop is temporary bring-up scaffolding from the pinned
             # Kinoite base. The final no-fallback manifest must remove it.
             case "${TESSEL_SESSION_MODE}:${name}" in
-                deck:tessel.desktop|deck:gamescope-session-ogui-steam.desktop|deck:plasma.desktop|desktop:tessel.desktop|desktop:plasma.desktop) ;;
+                deck:tessel.desktop|deck:gamescope-session-ogui-steam.desktop|deck:gamescope-session-steam.desktop|deck:plasma.desktop|desktop:tessel.desktop|desktop:plasma.desktop) ;;
                 *)
                     echo "Unapproved ${TESSEL_SESSION_MODE} session entry: $file" >&2
                     exit 1
@@ -57,6 +57,7 @@ validate_nvidia_game_mode_units() {
             steamos-manager-configure-cecd.service \
             gamemode-news-hook.service \
             gamescope-session-plus@.service \
+            gamescope-session-plus@steam.service \
             gamescope-session-plus@ogui-steam.service; do
             if [[ -f "/usr/lib/systemd/$scope/$unit" ]]; then
                 target=$(readlink "/etc/systemd/$scope/$unit" 2>/dev/null || true)
@@ -97,6 +98,8 @@ case "${TESSEL_SESSION_MODE}" in
         }
         test -f /usr/share/wayland-sessions/tessel.desktop
         test -f /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop
+        test -f /usr/share/wayland-sessions/gamescope-session-steam.desktop
+        test -f /usr/share/gamescope-session-plus/sessions.d/steam
         test -L /etc/systemd/system/display-manager.service.requires/bazzite-autologin.service
         test ! -e /etc/sddm.conf.d/zz-tessel-autologin.conf
         test -x /usr/libexec/bazzite-tessel-return-to-gamemode
@@ -121,6 +124,7 @@ PY
         test ! -e /etc/sddm.conf.d/zz-bazzite-autologin.conf
         test ! -e /etc/sddm.conf.d/zz-holo-autologin.conf
         for forbidden in \
+            /usr/share/wayland-sessions/gamescope-session-steam.desktop \
             /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop \
             /usr/share/steamos-manager/platform.toml \
             /usr/libexec/os-session-select \

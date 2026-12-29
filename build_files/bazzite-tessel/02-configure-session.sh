@@ -64,6 +64,7 @@ case "${TESSEL_SESSION_MODE}" in
         # removal. Whether unused gaming binaries remain is a separate manifest
         # decision; no Game Mode session or SteamOS Manager hook may remain.
         rm -f \
+            /usr/share/wayland-sessions/gamescope-session-steam.desktop \
             /usr/share/wayland-sessions/gamescope-session-ogui-steam.desktop \
             /usr/share/steamos-manager/platform.toml \
             /usr/libexec/os-session-select \
@@ -85,6 +86,7 @@ case "${TESSEL_SESSION_MODE}" in
             steamos-manager-configure-cecd.service \
             gamemode-news-hook.service \
             gamescope-session-plus@.service \
+            gamescope-session-plus@steam.service \
             gamescope-session-plus@ogui-steam.service; do
             if [[ -f "/usr/lib/systemd/system/$unit" || -f "/etc/systemd/system/$unit" ]]; then
                 systemctl --no-reload disable "$unit"
@@ -100,6 +102,7 @@ case "${TESSEL_SESSION_MODE}" in
             for root in "/etc/systemd/$scope" "/usr/lib/systemd/$scope"; do
                 [[ -d "$root" ]] || continue
                 find "$root" -type l -path '*.wants/gamescope-session-plus@ogui-steam.service' -delete
+                find "$root" -type l -path '*.wants/gamescope-session-plus@steam.service' -delete
             done
         done
         rm -f \

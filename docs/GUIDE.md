@@ -81,6 +81,7 @@ Unexpected compositor-patch drift stops the build. Component archive/raw refs mu
 ### Mesa / `deck`
 
 - Retains Bazzite Deck, gamescope, SteamOS Manager, and inputplumber integration.
+- Retains both upstream Steam Big Picture session entries. The `ogui-steam` RPM requires `gamescope-session-steam` and sources its `sessions.d/steam` script, so removing only the companion desktop entry would not remove the dependency. Saved-choice automation still targets only `gamescope-session-ogui-steam.desktop` and Tessel; the companion remains a separate manual session choice.
 - Changes only `[session].desktop` in `platform.toml` to `tessel.desktop`; a TOML-aware transform verifies that all other parsed settings remain unchanged.
 - Autologin permits only the approved Game Mode session and `tessel.desktop`. It rebuilds SDDM fragments from one validated `Session=` value, removes temporary/opposite-variant files, and discards other saved settings rather than restoring them as fallbacks.
 - `os-session-select` keeps legacy Steam argument compatibility but maps desktop mode to metadata's Tessel session.
@@ -98,7 +99,7 @@ Unexpected compositor-patch drift stops the build. Component archive/raw refs mu
 ### Both variants
 
 - SDDM is the explicit bring-up display manager. `greetd` and `tessel-login` are disabled after Tessel's RPM scriptlets, and the display-manager alias is verified after the last DNF transaction. Both autologin helpers are `RequiredBy=display-manager.service`, so helper failure blocks login instead of being ignored. An `ExecStartPre` file check makes a missing `tessel.desktop` fail the required unit; it is not a skippable unit condition.
-- Session validation uses an explicit bring-up allowlist. Mesa allows Tessel, Game Mode, and the temporary `plasma.desktop` Kinoite scaffold; NVIDIA allows Tessel and that same temporary scaffold. Any other session fails for review. Removing Plasma is part of the pending final no-fallback manifest, not something the current status claims to have done.
+- Session validation uses an explicit bring-up allowlist. Mesa allows Tessel, both upstream Steam Big Picture entries (`ogui-steam` and its `steam` companion), and the temporary `plasma.desktop` Kinoite scaffold; NVIDIA allows only Tessel and that same temporary scaffold, with both Game Mode entries explicitly removed and rejected. Any other session fails for review. Removing Plasma is part of the pending final no-fallback manifest, not something the current status claims to have done.
 - Tessel's own RPM owns `/usr/share/wayland-sessions/tessel.desktop` and `/usr/lib/tessel/tessel-session-launch`; the repo does not maintain a duplicate session file, and validation requires exactly one approved `Exec=` line.
 - `image-info.json` records local image identity, build flags, Tessel commit, session mode, proof mode, and desktop metadata for runtime helpers.
 - Static validation writes session/portal inventories and `validation.txt`. Its success status is explicitly `static-bring-up-checks-passed`, with runtime validation and the no-fallback package manifest marked pending.

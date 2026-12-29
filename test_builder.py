@@ -154,9 +154,26 @@ class ContainerContractTests(unittest.TestCase):
         root_build = (b.REPO_ROOT / "build_files/build.sh").read_text()
         self.assertIn('[[ "${FEDORA_VERSION}" == "45" && "${ARCH}" == "x86_64" ]]', root_build)
         validation = (b.REPO_ROOT / "build_files/bazzite-tessel/03-validate.sh").read_text()
-        self.assertIn("deck:tessel.desktop|deck:gamescope-session-ogui-steam.desktop|deck:plasma.desktop", validation)
+        self.assertIn("deck:tessel.desktop|deck:gamescope-session-ogui-steam.desktop|deck:gamescope-session-steam.desktop|deck:plasma.desktop", validation)
         self.assertIn("desktop:tessel.desktop|desktop:plasma.desktop", validation)
         self.assertIn("validate_nvidia_game_mode_units", validation)
+
+    def test_steam_big_picture_companion_is_explicit_in_variant_policies(self):
+        validation = (b.REPO_ROOT / "build_files/bazzite-tessel/03-validate.sh").read_text()
+        configure = (b.REPO_ROOT / "build_files/bazzite-tessel/02-configure-session.sh").read_text()
+        self.assertIn("test -f /usr/share/wayland-sessions/gamescope-session-steam.desktop", validation)
+        self.assertIn("test -f /usr/share/gamescope-session-plus/sessions.d/steam", validation)
+        desktop_configure = configure.split("    desktop)", 1)[1]
+        desktop_validate = validation.split("    desktop)", 1)[1]
+        for session in ("gamescope-session-steam.desktop", "gamescope-session-ogui-steam.desktop"):
+            with self.subTest(session=session):
+                path = f"/usr/share/wayland-sessions/{session}"
+                self.assertIn(path, desktop_configure)
+                self.assertIn(path, desktop_validate)
+        for unit in ("gamescope-session-plus@steam.service", "gamescope-session-plus@ogui-steam.service"):
+            with self.subTest(unit=unit):
+                self.assertIn(unit, desktop_configure)
+                self.assertIn(unit, validation)
 
     def test_gnome_silverblue_and_dx_payloads_are_absent(self):
         for relative in (
