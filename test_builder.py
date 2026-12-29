@@ -109,6 +109,16 @@ class ContainerContractTests(unittest.TestCase):
         self.assertNotIn("BUILD_DX", text)
         self.assertIn("from=tessel-rpms,source=/,target=/run/tessel-rpms,ro", text)
 
+    def test_firmware_is_copied_into_ctx_without_a_nested_readonly_mount(self):
+        text = (b.REPO_ROOT / "Containerfile").read_text()
+        ctx_stage = text.split("FROM scratch AS ctx\n", 1)[1].split(
+            "FROM scratch AS system_files", 1,
+        )[0]
+        self.assertIn("COPY build_files /\nCOPY firmware /firmware\n", ctx_stage)
+        self.assertNotIn("src=firmware,dst=/ctx/firmware", text)
+        installer = (b.REPO_ROOT / "build_files/bazzite/02-install-nonfree-firmware-blobs.sh").read_text()
+        self.assertIn("cp -a /ctx/firmware/. /tmp/firmware", installer)
+
     def test_mutation_and_finalization_order(self):
         build = (b.REPO_ROOT / "build_files/build.sh").read_text()
         ordered = (
